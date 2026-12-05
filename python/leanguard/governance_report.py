@@ -147,6 +147,8 @@ def decision_editor(state):
             f'<fieldset data-passage="{esc(p["id"])}"><legend>{esc(p["name"])} · line {p["line"]}</legend>'
             f"<p>{esc(p['text'])}</p>"
         )
+        for notice in draft.get("unit_checks", []):
+            parts.append(f"<p><strong>Unit check</strong> {esc(notice)}</p>")
         for question in draft.get("questions", []):
             parts.append(f"<p><strong>Clarification</strong> {esc(question)}</p>")
         parts.append(

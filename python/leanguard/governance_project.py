@@ -20,6 +20,25 @@ from .policy_authoring import load_json
 STATES = {"accepted", "partial", "omitted", "unenforceable", "superseded"}
 
 
+def usd_literals(catalog, text):
+    """Read explicit, unscaled dollar literals for a catalog denominated in USD cents."""
+    if catalog["units"].strip().lower() not in {"usd cents", "integer usd cents"}:
+        return []
+    pattern = (
+        r"(?<![\w$-])\$\s*((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)"
+        r"(?![\w]|[,.][0-9]|\s*(?:thousand|million|billion|trillion)\b)"
+    )
+    literals = []
+    for match in re.finditer(pattern, text, re.IGNORECASE):
+        whole, _, fraction = match[1].replace(",", "").partition(".")
+        if len(whole) > 16:
+            continue
+        # Keep sub-cent amounts visible for human resolution without rounding them.
+        cents = None if fraction[2:].strip("0") else int(whole) * 100 + int((fraction + "00")[:2])
+        literals.append({"literal": match[0], "cents": cents})
+    return literals
+
+
 def translation_schema(packet):
     """Constrain the model response to cited IDs and the same syntax the parser accepts."""
     identifiers = set()
@@ -181,7 +200,10 @@ class Project:
             "revision": state["revision"],
             "catalog": state["catalog"],
             "passages": [
-                {k: p[k] for k in ("id", "name", "line", "text", "sha256")}
+                {
+                    **{k: p[k] for k in ("id", "name", "line", "text", "sha256")},
+                    "usd_literals": usd_literals(state["catalog"], p["text"]),
+                }
                 for p in state["passages"]
                 if p["current"]
             ],
@@ -191,7 +213,9 @@ class Project:
                 "sentences), and questions (list of unresolved conflicts, trust assumptions or unsupported "
                 "requirements). Translate each permission into the catalog's tool name. For example, "
                 "if a clerk may check a balance and the tool is get_balance, use Permit get_balance. "
-                "Keep unsupported passages with empty clauses. Ask about conflicting sources and agent-supplied facts. "
+                "Use the provided exact USD-cent conversions for amount_cents. For conflicting limits or amounts "
+                "that cannot be represented in cents, ask which limit to use and leave that threshold unsettled. "
+                "Keep unsupported passages with empty clauses. Ask about agent-supplied facts. "
                 "Use Permit TOOL. Forbid TOOL. Require approval for TOOL. Require approval for TOOL when "
                 "FIELD exceeds N. Require a successful PRIOR before TOOL. Require a successful PRIOR "
                 "returning FLAG true for the same FIELD within N seconds before TOOL. Use only catalog tools."
@@ -219,7 +243,7 @@ class Project:
             raise ValueError("Translation must cite the current project revision")
         if not isinstance(response["drafts"], list):
             raise TypeError("Expected a list of drafts")
-        ids = [p["id"] for p in packet["passages"]]
+        sources = {p["id"]: p for p in packet["passages"]}
         rows = []
         for item in response["drafts"]:
             if not isinstance(item, dict) or set(item) != {"passage", "clauses", "questions"}:
@@ -230,10 +254,32 @@ class Project:
                 for k in ("clauses", "questions")
             ):
                 raise ValueError("Draft clauses and questions must be lists of nonempty strings")
+            passage = item["passage"]
+            if not isinstance(passage, str) or passage not in sources:
+                raise ValueError("Draft needs a current passage citation")
+            notes = []
             if item["clauses"]:
-                propose(packet["catalog"], parse_procedure("\n".join(item["clauses"])))
-            rows.append((item["passage"], "draft", {**item, "provider": provider}))
-        if sorted(ids) != sorted(r[0] for r in rows):
+                clauses = parse_procedure("\n".join(item["clauses"]))
+                propose(packet["catalog"], clauses)
+                literals = sources[passage]["usd_literals"]
+                for c in clauses:
+                    if (
+                        c.kind == "threshold"
+                        and c.field == "amount_cents"
+                        and literals
+                        and c.limit not in {v["cents"] for v in literals}
+                    ):
+                        values = ", ".join(
+                            f"{v['literal']} = {v['cents']} cents"
+                            if v["cents"] is not None
+                            else f"{v['literal']} needs a rounding decision"
+                            for v in literals
+                        )
+                        notes.append(
+                            f"Check the proposed {c.limit} cents against the cited amounts ({values})."
+                        )
+            rows.append((passage, "draft", {**item, "unit_checks": notes, "provider": provider}))
+        if sorted(sources) != sorted(r[0] for r in rows):
             raise ValueError("Supply one draft for every current passage")
         self._append(packet["revision"], rows)
 

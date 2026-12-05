@@ -57,7 +57,7 @@ A response to `draft` carries the packet revision and one entry per current pass
 }
 ```
 
-The host checks every proposed clause against the catalog. The dashboard shows cited passages, draft clauses and questions. Select a status, write the reason and edit the clauses. Download the decisions and import them together. A revision mismatch or invalid decision rejects the entire batch.
+The host checks every proposed clause against the catalog. For a catalog labeled USD cents or Integer USD cents, the packet includes exact conversions for unscaled dollar literals. A draft threshold that differs from the cited amounts receives a unit check. Sub-cent values require an operator decision. The dashboard shows these checks alongside the passage, draft clauses and questions. Select a status, write the reason and edit the clauses. Download the decisions and import them together. A revision mismatch or invalid decision rejects the entire batch.
 
 ```sh
 leanguard-govern dashboard "$work/project" --output "$work/clarifications.html"

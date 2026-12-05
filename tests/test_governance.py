@@ -525,3 +525,28 @@ def test_local_qwen_drafts_a_permission_without_approving(tmp_path):
     passage = project.state()["passages"][0]
     assert passage["decision"] is None
     assert passage["history"][-1]["detail"]["clauses"] == ["Permit lookup."]
+
+
+def test_dollar_thresholds_surface_unit_errors_without_rounding(tmp_path):
+    project = Project.create(tmp_path / "project", CATALOG)
+    project.import_source(
+        "finance", "Compare $500 and $1,000.00. Check $500.001. Exclude $1 million."
+    )
+    packet = project.packet()
+    assert packet["passages"][0]["usd_literals"] == [
+        {"literal": "$500", "cents": 50000},
+        {"literal": "$1,000.00", "cents": 100000},
+        {"literal": "$500.001", "cents": None},
+    ]
+    wrong = "Require approval for refund when amount_cents exceeds 500."
+    project.draft(
+        {
+            "revision": packet["revision"],
+            "drafts": [{"passage": "s1.l1", "clauses": [wrong], "questions": []}],
+        }
+    )
+    detail = project.state()["passages"][0]["history"][-1]["detail"]
+    assert detail["clauses"] == [wrong]
+    assert "$500 = 50000 cents" in detail["unit_checks"][0]
+    assert "$500.001 needs a rounding decision" in dashboard(project)
+    assert project.state()["passages"][0]["decision"] is None
