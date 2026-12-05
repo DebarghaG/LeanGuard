@@ -115,6 +115,7 @@ class GuardHost:
             """)
             self.engine = Engine(domain, binary)
             expected = {"domain": domain, "principal": principal, "engine": self.engine.fingerprint}
+            expected.update(self._journal_identity())
             existing = dict(self.db.execute("SELECT key, value FROM metadata"))
             if existing and existing != expected:
                 raise RuntimeError("journal identity or compiled policy version mismatch")
@@ -124,6 +125,12 @@ class GuardHost:
         except BaseException:
             self.close()
             raise
+
+    def _journal_identity(self):
+        return {}
+
+    def _approval_version(self):
+        return self.engine.fingerprint
 
     def _replay(self):
         for command, response in self.db.execute(
@@ -201,7 +208,7 @@ class GuardHost:
                     "agents_stream_error": "stream_error",
                     "agents_reconcile": "reconciled",
                 }[command["op"]]
-            if command["op"] == "admit":
+            if command["op"] in {"admit", "admit_reviewed"}:
                 event["input"] = command["arguments"]
                 event["facts"] = command["facts"]
                 if response["decision"]["allow"]:
@@ -210,7 +217,7 @@ class GuardHost:
                 event["output"] = command["outcome"]
                 event["facts"] = snapshots[event["id"]]
             events.append(event)
-            if command["op"] == "admit" and response["decision"]["allow"]:
+            if command["op"] in {"admit", "admit_reviewed"} and response["decision"]["allow"]:
                 events.append({**event, "kind": "dispatch"})
         return events
 
@@ -279,7 +286,7 @@ class GuardHost:
                 "session": self.session,
                 "domain": self.domain,
                 "proposal": token,
-                "engine": self.engine.fingerprint,
+                "engine": self._approval_version(),
             }
             if scope:
                 details["scope"] = dict(scope)
@@ -315,7 +322,10 @@ class GuardHost:
             snapshot = self.adapter.snapshot(
                 proposal.action, json.loads(proposal.arguments_json), self.customer()
             )
-            if snapshot.revision != proposal.revision:
+            if (
+                snapshot.revision != proposal.revision
+                or proposal.details["engine"] != self._approval_version()
+            ):
                 raise ValueError("state changed; present a new proposal")
             event = self._event(
                 proposal.action,
@@ -366,7 +376,8 @@ class GuardHost:
             if proposal_id is not None:
                 proposal = self._proposal(proposal_id)
                 if (
-                    proposal.action != action
+                    proposal.details["engine"] != self._approval_version()
+                    or proposal.action != action
                     or proposal.arguments_json != canonical(arguments)
                     or proposal.revision != snapshot.revision
                     or proposal.resource != snapshot.resource

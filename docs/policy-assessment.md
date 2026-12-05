@@ -6,28 +6,18 @@ This prototype runs locally with LeanGuard, Lake and Python. A catalog pins tool
 
 | Greenlight capability | LeanGuard prototype |
 | --- | --- |
-| Author from a procedure | Parse five sentence templates into source-linked rules. A coding agent or human can draft these from a longer procedure for review. |
+| Author from a procedure | Translate cited source passages into six supported sentence forms and record the operator’s decisions. |
 | Learn from recorded sessions | Suggest prior-success clauses that recur across multiple sessions, with the number of requests and sessions supporting each suggestion. |
-| Validate tool and field references | Validate action scopes and tool schemas. Every threshold must name a required integer field on each affected tool. |
+| Validate tool and field references | Validate action scopes and tool schemas. Thresholds require integer fields. Correlated observations require a shared string field and a Boolean result flag. |
 | Simulate historical calls | Replay normalized scenarios on the candidate binary, retaining historical outcomes and reporting incomplete evidence. |
 | Analyze the policy set | Look for reachable calls, prove unreachability where possible, and identify exact duplicate rules and simple unconditional permits. |
 | Check a safety property | Generate a theorem about admission under the actual compiled pack for every context and history. Lean checks the proof and audits its axioms. |
 | Exercise example sessions | Generate boundary, approval and successful-observation cases. Replay each prerequisite before using its success in a reachability witness. |
 | Review and use the result | Bind the procedure, proof source, results and executable to one local review bundle. A trusted host can load an accepted artifact. |
 
-## Path to the full operator workflow
+## Run the full operator workflow
 
-The AWS tutorial takes an operator through target selection, source collection, clarifications, decisions, approval and enforcement. The following milestones describe what it would take to provide that experience for an open agent stack. [AWS getting-started walkthrough](https://docs.aws.amazon.com/greenlight/latest/userguide/getting-started.html)
-
-| Milestone | Reuse from LeanGuard | Work to reach the tutorial experience |
-| --- | --- | --- |
-| Select an agent and sources | Tool catalog, coding-agent skill, local procedures, journal exports | Discover live MCP tool schemas, import source passages and persist a resumable project per agent. |
-| Resolve intent | Stable rule IDs, typed conditions and source lines | Have a model propose translations with citations. Record human decisions on conflicting sources, ambiguous units and facts only the agent supplies. Retain omitted and unenforceable requirements in the report. |
-| Review decisions | Compiled candidate, Lean obligations, assumption reports, replay and counterexamples | Show the impact of retaining or dropping a rule, keep a decision history and extend analysis to a published set of temporal operators, field correlations and time windows. |
-| Approve and roll out | Review bound to an executable digest, native host and durable journal | Build a version registry and one deployment adapter. Run the candidate alongside the active policy, compare decisions, promote atomically and rehearse rollback across restarts. |
-| Inspect the deployed stack | Application-side enforcement and recorded decisions | Add dashboards and target-specific checks for credentials and alternate network paths. AWS IAM and VPC results require access to AWS configuration. Kubernetes and other targets need their own sources of authority and reachability data. |
-
-A practical next acceptance test is an MCP refund agent already running an approved version: import its tools and history, resolve who can approve a refund, observe the candidate's decisions under traffic, promote that exact candidate and restore the previous version. Testing each supported target this way is the basis for a deployment-parity claim. Arbitrary prose and incomplete backend evidence can still leave individual requirements unresolved.
+The live walkthrough inventories a stdio MCP service, imports procedures and observations, collects clarifications and source decisions, and compares two versions. A local registry runs both reviewed artifacts against the same live history and records which one controlled dispatch. The walkthrough checks promotion, manager approval across a restart and rollback. [LeanGuard operator guide](governance.md) · [AWS getting-started tutorial](https://docs.aws.amazon.com/greenlight/latest/userguide/getting-started.html)
 
 ## Run the refund example
 
@@ -69,11 +59,14 @@ Forbid erase_account.
 Require approval for lookup.
 Require approval for refund when amount_cents exceeds 50000.
 Require a successful lookup before refund.
+Require a successful lookup returning found true for the same order_id within 300 seconds before refund.
 ```
 
 `Permit` gives the candidate an unconditional permit rule. The corresponding assessment asks whether at least one valid session can reach the tool after applying the whole pack. `Forbid` asks whether any admission is possible. The other templates state necessary conditions on admission. Thresholds use integer arithmetic and a strict upper boundary. The schema and the adapter must agree on the meaning of a cent.
 
 Approval uses LeanGuard's matching, unrevoked, unused confirmation. The application must authenticate whoever is authorized to give it. A procedure requiring a **manager** therefore also needs a manager-only approval provider. An observation requires a successful earlier call on the same resource in the same principal, session and workflow. Its business meaning depends on what a successful backend call establishes.
+
+The correlated form checks a normalized Boolean output, a shared string input and an inclusive age in seconds. Its theorem exhibits the matching success event in the strict past. The walkthrough catalog publishes the normalized result contract.
 
 The parser accepts up to 32 clauses and the authoring format accepts up to 100 tools. The controlled grammar covers single-agent sessions. Free-form interpretation and delegation-specific replay require separate workflows. For other temporal constraints, the existing authoring format also supports quotas, time-limited approval, single-flight and Boolean combinations in the candidate. [Authoring format](policy-authoring.md)
 
@@ -102,4 +95,4 @@ For a partial export, add `--incomplete-history`. Discovery excludes requests wi
 
 Assessment stops at a review bundle. A trusted operator can inspect `bundle/assessment.json`, `Policy.lean` and the executable digest, then use `review-key`, `review` and `verify-review`. The local review authenticates the operator's decision for those exact files. Changes invalidate the review. For enforcement, pass the verified binary to `GuardHost` with the trusted adapter, approval provider and a fresh journal. Rollback selects a previously accepted bundle and its matching journal or a fresh lifecycle. [Review and activation](policy-review.md#publication-and-activation)
 
-Cloud deployment, IAM and network analysis, and a log-only gateway mode are outside the prototype. LeanGuard's offline replay supports evaluating impact before any live policy change.
+For one live journal across versions, use the deployment registry. It supports shadow evaluation, atomic promotion and rollback for the local refund MCP target. Process inspection reads Linux credentials and routes. AWS IAM, VPC, AgentCore and Strands Box require target-specific integrations. [Deployment walkthrough](governance.md)

@@ -22,7 +22,7 @@ the build. Build outputs are isolated; dependency source caches may be shared.
 Version 1 requires an explicit pack name, adapter unit description, tool schemas,
 and rules with stable IDs, action scopes, effects and source clauses. Supported
 conditions are always/never, approval with an explicit optional time window,
-successful resource observation, never-dispatched actions, quota, single-flight,
+successful resource observation, correlated success with an inclusive time limit, never-dispatched actions, quota, single-flight,
 integer argument upper bounds, and Boolean combinations. Arbitrary Lean predicates
 and inspection documents are not editable authoring input. Keep custom packs in Lean and inspect them as
 read-only; unsupported edits fail rather than discarding code.
@@ -35,6 +35,12 @@ The templates have concrete semantics:
   Every scoped tool must declare that field in its schema.
 - Observation requires a successful prior action on the same resource in the
   same principal, conversation and workflow. It has no time limit in this template.
+- `correlated_success` requires a successful earlier call to the named tool, a
+  matching string field on both requests and a true Boolean result flag in the
+  normalized success event. Both inputs must declare the string as required.
+  The prior tool's `result_schema` must declare the flag as a required boolean.
+  The event must match the principal, session, resource and workflow. Its age
+  must lie between zero and `seconds`, inclusive.
 - Quotas count all of the principal's dispatches in the window, including failed
   and unresolved operations. They constrain only actions named in that rule.
   The current operation's units count toward the amount limit.

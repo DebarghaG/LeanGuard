@@ -1,0 +1,4 @@
+Staff can look up an order and issue a refund in US dollars.
+A finance manager must approve a refund over $500. An older memo sets the threshold at $1,000.
+Verify that the order exists before issuing its refund. A lookup is fresh for five minutes.
+Decide whether the customer's explanation is sincere.

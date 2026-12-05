@@ -199,6 +199,24 @@ def _condition(value, tools, scoped_schemas, depth=0):
             }:
                 raise ValueError(f"{field} must be a required integer for each scoped tool")
         return f"(integerAtMost {_quote(field)} {_natural(value['limit'])})"
+    if kind == "correlated_success":
+        _object(value, ["kind", "action", "field", "flag", "seconds"])
+        action = _identifier(value["action"], "Prior tool")
+        field = _identifier(value["field"], "Correlation field")
+        flag = _identifier(value["flag"], "Response flag")
+        if action not in tools:
+            raise ValueError("Prior action needs a declared tool schema")
+        output = tools[action].get("result_schema", {})
+        if flag not in output.get("required", []) or output["properties"][flag] != {
+            "type": "boolean"
+        }:
+            raise ValueError(
+                f"{flag} must be a required boolean in the prior tool's normalized result schema"
+            )
+        for schema in [*scoped_schemas, tools[action]["schema"]]:
+            if field not in schema["required"] or schema["properties"][field] != {"type": "string"}:
+                raise ValueError(f"{field} must be a required string on both tools")
+        return f"(observedResult {_quote(action)} {_quote(field)} {_quote(flag)} {_natural(value['seconds'])})"
     if kind == "approval":
         _object(value, ["kind", "seconds"])
         return (
@@ -209,7 +227,7 @@ def _condition(value, tools, scoped_schemas, depth=0):
     if kind in {"observation", "never_dispatched"}:
         _object(value, ["kind", "actions"])
         actions = _strings(value["actions"])
-        if not set(value["actions"]) <= tools:
+        if not set(value["actions"]) <= tools.keys():
             raise ValueError("Condition actions must name declared tools")
         return f"({'observed' if kind == 'observation' else 'neverDispatched'} {actions})"
     if kind == "quota":
@@ -245,7 +263,13 @@ def generate_lean(document):
     schemas = []
     names = []
     for tool in tools:
-        _object(tool, ["name", "schema"])
+        fields = ["name", "schema"]
+        if isinstance(tool, dict) and "result_schema" in tool:
+            fields.append("result_schema")
+            _schema(tool["result_schema"])
+            if tool["result_schema"].get("type") != "object":
+                raise ValueError("Normalized result schema must be an object")
+        _object(tool, fields)
         names.append(_identifier(tool["name"], "Tool name"))
         if not isinstance(tool["schema"], dict) or tool["schema"].get("type") != "object":
             raise ValueError("Tool input schemas must be objects")
@@ -272,7 +296,7 @@ def generate_lean(document):
             raise ValueError("Rule actions need declared tool schemas")
         source = _quote(_text(rule["source"], "Source clause"))
         scoped_schemas = [tool["schema"] for tool in tools if tool["name"] in rule["actions"]]
-        condition = _condition(rule["condition"], set(names), scoped_schemas)
+        condition = _condition(rule["condition"], {t["name"]: t for t in tools}, scoped_schemas)
         compiled.append(f"    {rule['effect']} {_quote(identifier)} {actions} {condition} {source}")
     return "\n".join(
         [

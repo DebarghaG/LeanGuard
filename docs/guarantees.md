@@ -23,6 +23,7 @@ These theorems are about the functions the runtime actually executes.
 | `decision_sound`, `decision_no_errors` | The actual decision's allow bit implies native authorization and an empty error list |
 | `evaluationErrors_eq_nil_iff` | Error collection equals the independent specification over applicable windows, scopes and Boolean branches |
 | `confirmation_has_witness`, `confirmation_not_consumed` | The actual confirmation formula requires a prior matching witness and no matching prior dispatch |
+| `observedResult_sound` | A correlated-success check yields a prior event with matching authority, resource, input identifier, true response flag and inclusive age |
 | `confirmedWithin_preserves`, `confirmedWithin_recent_witness` | Adding expiry preserves the one-use guard and requires an in-window confirmation witness |
 | `query_membership`, `query_window` | A query selects exactly its matching events, all within its inclusive non-future window |
 | `query_leanLTL_membership` | Query membership equals eventual satisfaction of its scoped, timed LeanLTL event predicate |

@@ -8,10 +8,11 @@ from pathlib import Path
 
 from .engine import canonical, digest
 from .policy_authoring import compile_document, validate_document
-from .policy_review import create_bundle, run_scenarios
+from .policy_review import create_bundle, run_scenarios, verify_bundle
 
 NAME = r"([A-Za-z][A-Za-z0-9_.-]{0,127})"
 GRAMMAR = {
+    "correlated": rf"Require a successful {NAME} returning {NAME} true for the same {NAME} within ([0-9]{{1,16}}) seconds before {NAME}\.",
     "permit": rf"Permit {NAME}\.",
     "forbid": rf"Forbid {NAME}\.",
     "approval": rf"Require approval for {NAME}\.",
@@ -29,6 +30,7 @@ class Clause:
     field: str = ""
     limit: int = 0
     prior: str = ""
+    flag: str = ""
 
     def rule(self):
         condition = {"kind": "always"}
@@ -37,6 +39,14 @@ class Clause:
             if self.kind == "threshold":
                 bound = {"kind": "integer_at_most", "field": self.field, "limit": self.limit}
                 condition = {"kind": "any", "left": bound, "right": condition}
+        elif self.kind == "correlated":
+            condition = {
+                "kind": "correlated_success",
+                "action": self.prior,
+                "field": self.field,
+                "flag": self.flag,
+                "seconds": self.limit,
+            }
         elif self.kind == "observation":
             condition = {"kind": "observation", "actions": [self.prior]}
         return {
@@ -56,6 +66,20 @@ def parse_procedure(text):
             continue
         for kind, pattern in GRAMMAR.items():
             if match := re.fullmatch(pattern, source):
+                if kind == "correlated":
+                    clauses.append(
+                        Clause(
+                            f"line.{line}",
+                            source,
+                            kind,
+                            match[5],
+                            field=match[3],
+                            limit=int(match[4]),
+                            prior=match[1],
+                            flag=match[2],
+                        )
+                    )
+                    break
                 action = match[2] if kind == "observation" else match[1]
                 clauses.append(
                     Clause(
@@ -131,7 +155,7 @@ def _prerequisite_order(action, clauses):
             return True
         visiting.add(name)
         for c in clauses:
-            if c.action == name and c.kind == "observation" and not visit(c.prior):
+            if c.action == name and c.kind in {"observation", "correlated"} and not visit(c.prior):
                 return False
         visiting.remove(name)
         order.append(name)
@@ -142,6 +166,10 @@ def _prerequisite_order(action, clauses):
 
 def _examples(clauses, tools):
     inputs = {tool["name"]: _sample(tool["schema"]) for tool in tools}
+    outputs = {
+        tool["name"]: _sample(tool["result_schema"]) if "result_schema" in tool else {}
+        for tool in tools
+    }
     cases, needs = [], {}
 
     def add(label, request, history=(), *, prerequisite=None):
@@ -173,7 +201,7 @@ def _examples(clauses, tools):
                 request,
                 [{**request, "kind": "confirmed", "time": 3, "id": "operator-confirmation"}],
             )
-        if clause.kind == "observation":
+        if clause.kind in {"observation", "correlated"}:
             prior = _event(clause.prior, inputs[clause.prior], 1)
             prefix = clause.id + ".prior"
             add(prefix, prior)
@@ -183,7 +211,15 @@ def _examples(clauses, tools):
                 [
                     prior,
                     {**prior, "kind": "dispatch", "time": 2},
-                    {**prior, "kind": "success", "time": 3},
+                    {
+                        **prior,
+                        "kind": "success",
+                        "time": 3,
+                        "output": {
+                            **outputs[clause.prior],
+                            **({clause.flag: True} if clause.flag else {}),
+                        },
+                    },
                 ],
                 prerequisite=prefix,
             )
@@ -193,7 +229,7 @@ def _examples(clauses, tools):
         add("tool." + name, _event(name, inputs[name], 1))
     # Exercise interacting rules along one complete session. Each intermediate request
     # must itself be admitted before its synthetic success may support a witness.
-    for action in sorted({c.action for c in clauses if c.kind == "observation"}):
+    for action in sorted({c.action for c in clauses if c.kind in {"observation", "correlated"}}):
         order = _prerequisite_order(action, clauses)
         if not order or len(cases) + len(order) + 1 > 200:
             continue
@@ -216,10 +252,49 @@ def _examples(clauses, tools):
                 [
                     request,
                     {**request, "kind": "dispatch", "time": time + 1},
-                    {**request, "kind": "success", "time": time + 2},
+                    {
+                        **request,
+                        "kind": "success",
+                        "time": time + 2,
+                        "output": {
+                            **outputs[name],
+                            **{
+                                c.flag: True
+                                for c in clauses
+                                if c.kind == "correlated" and c.prior == name
+                            },
+                        },
+                    },
                 ]
             )
             previous = label
+    # Mutate one condition at a time with the same admitted prerequisite. Keep space
+    # for examples of every tool and the multi-step workflow before adding variants.
+    for clause in (c for c in clauses if c.kind == "correlated"):
+        prior = _event(clause.prior, inputs[clause.prior], 1)
+        request = _event(clause.action, inputs[clause.action], 4)
+        success = {**prior, "kind": "success", "time": 3}
+        truth = {**outputs[clause.prior], clause.flag: True}
+        for label, arguments, output, time in (
+            ("wrong-id", {**request["input"], clause.field: "different"}, truth, 3),
+            ("false-flag", request["input"], {**truth, clause.flag: False}, 3),
+            (
+                "missing-flag",
+                request["input"],
+                {k: v for k, v in truth.items() if k != clause.flag},
+                3,
+            ),
+            ("expires-at", request["input"], truth, 3 + clause.limit),
+            ("expired", request["input"], truth, 4 + clause.limit),
+        ):
+            if len(cases) >= 200:
+                break
+            add(
+                f"{clause.id}.{label}",
+                {**request, "input": arguments, "time": time},
+                [prior, {**prior, "kind": "dispatch", "time": 2}, {**success, "output": output}],
+                prerequisite=clause.id + ".prior",
+            )
     return {"format": "leanguard.scenarios", "version": 1, "cases": cases}, needs
 
 
@@ -230,6 +305,15 @@ def _violates(clause, case):
         return False
     if clause.kind == "forbid":
         return True
+    if clause.kind == "correlated":
+        return not any(
+            e["kind"] == "success"
+            and e["action"] == clause.prior
+            and e["input"][clause.field] == request["input"][clause.field]
+            and e.get("output", {}).get(clause.flag) is True
+            and 0 <= request["time"] - e["time"] <= clause.limit
+            for e in history
+        )
     if clause.kind == "observation":
         return not any(e["kind"] == "success" and e["action"] == clause.prior for e in history)
     if clause.kind == "threshold" and request["input"][clause.field] <= clause.limit:
@@ -240,7 +324,7 @@ def _violates(clause, case):
 def _theorem(action, clause):
     # Identifiers are validated by the grammar/catalog. JSON quoting is also Lean string quoting.
     target = "False"
-    binders, simplify = "", ""
+    binders, simplify, introduction = "", "", ""
     if clause and clause.kind in {"threshold", "approval"}:
         target = "evaluate (atomValue ctx) confirmed ctx.history = true"
         if clause.kind == "threshold":
@@ -250,6 +334,10 @@ def _theorem(action, clause):
                 f"    (above : n > {clause.limit})\n"
             )
             simplify = f", evaluate_integerAtMost ctx {field} _ n read"
+    elif clause and clause.kind == "correlated":
+        args = " ".join(map(json.dumps, (clause.prior, clause.field, clause.flag, clause.limit)))
+        target = f"HasCorrelatedSuccess ctx {args}"
+        introduction = f"  apply observedResult_sound ctx {args}\n"
     elif clause and clause.kind == "observation":
         target = (
             f"evaluate (atomValue ctx) (observed [{json.dumps(clause.prior)}]) ctx.history = true"
@@ -262,7 +350,7 @@ set_option linter.unusedSimpArgs false
 theorem assessmentClaim (ctx : Context) (scope : ctx.request.action = {json.dumps(action)})
 {binders}    (allowed : (decidePolicy pack ctx).allow = true) :
     {target} := by
-  have admission := decision_sound pack ctx allowed
+{introduction}  have admission := decision_sound pack ctx allowed
   rw [scope] at admission
   simp +decide [pack, withSchemas, authorize, permitted, requirementsMet, forbidden,
     permit, require, forbid, Rule.applies, evaluate.eq_2, evaluate.eq_3, evaluate.eq_4,
@@ -308,12 +396,28 @@ def _duplicates(rules):
     return duplicates
 
 
-def assess(catalog, procedure, directory, project, *, candidate=None, recordings=None):
+def assess(
+    catalog,
+    procedure,
+    directory,
+    project,
+    *,
+    candidate=None,
+    recordings=None,
+    source_review=None,
+    baseline=None,
+):
     clauses = parse_procedure(procedure)
     proposal = propose(catalog, clauses)
     candidate = proposal if candidate is None else validate_document(candidate)
     if any(candidate[key] != proposal[key] for key in catalog):
         raise ValueError("Candidate must use the same catalog, domain and adapter units")
+    if baseline is not None:
+        baseline = Path(baseline).resolve()
+        old = verify_bundle(baseline)
+        previous = json.loads((baseline / "policy.json").read_text())
+        if any(previous[k] != candidate[k] for k in ("name", "units", "tools")):
+            raise ValueError("Comparison requires the same domain, units and tool schemas")
     generated, prerequisites = _examples(clauses, candidate["tools"])
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=False)
@@ -336,7 +440,11 @@ def assess(catalog, procedure, directory, project, *, candidate=None, recordings
     for index, tool in enumerate(candidate["tools"]):
         action = tool["name"]
         if action in witnesses:
-            tools[action] = {"status": "reachable", "example": witnesses[action]}
+            tools[action] = {
+                "status": "reachable",
+                "example": witnesses[action],
+                "evidence": "synthetic native replay",
+            }
         else:
             proof = _prove(build, f"tool_{index}", action)
             tools[action] = {
@@ -360,7 +468,7 @@ def assess(catalog, procedure, directory, project, *, candidate=None, recordings
         else:
             proof = _prove(build, f"clause_{index}", clause.action, clause)
             check.update(status="verified" if proof["checked"] else "inconclusive", proof=proof)
-        if clause.kind in {"approval", "observation", "threshold"}:
+        if clause.kind in {"approval", "observation", "threshold", "correlated"}:
             check["action_reachability"] = tools[clause.action]["status"]
             check["guarded_example"] = next(
                 (
@@ -411,7 +519,38 @@ def assess(catalog, procedure, directory, project, *, candidate=None, recordings
             "Proofs concern normalized contexts and the pinned Lean compiler, dependencies and local build.",
         ],
     }
+    if source_review is not None:
+        report["source_review"] = source_review
+        obligations = source_review.get("obligation_sources", {})
+        report["source_coverage"] = [
+            {
+                "passage": p["id"],
+                "decision": (p["decision"] or {}).get("status"),
+                "current": p["current"],
+                "findings": [
+                    {"clause": c["id"], "status": c["status"]}
+                    for c in checks
+                    if obligations.get(c["id"]) == p["id"]
+                ],
+            }
+            for p in source_review["passages"]
+        ]
     corpus = generated if recordings is None else recordings
+    if baseline is not None:
+        before = run_scenarios(baseline / "policy-engine", domain, corpus)
+        if before["engine_sha256"] != old["manifest"]["engine_sha256"]:
+            raise ValueError("Baseline executable changed during comparison")
+        after = native if recordings is None else run_scenarios(binary, domain, corpus)
+        report["impact"] = {
+            "baseline_bundle": old["bundle_sha256"],
+            "corpus": digest(corpus),
+            "compared": len(before["cases"]),
+            "changes": [
+                {"id": a["id"], "before": a["assessment"], "after": b["assessment"]}
+                for a, b in zip(before["cases"], after["cases"], strict=True)
+                if a["assessment"] != b["assessment"]
+            ],
+        }
     report["review_corpus_sha256"] = digest(corpus)
     report["review_corpus_source"] = "generated" if recordings is None else "recordings"
     create_bundle(build, directory / "bundle", corpus, assessment=report)

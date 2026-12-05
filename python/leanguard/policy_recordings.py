@@ -1,5 +1,6 @@
 """Read local LeanGuard journal exports and propose observation clauses for review."""
 
+import hashlib
 import re
 from collections import defaultdict
 
@@ -8,10 +9,18 @@ from .policy_review import single_agent_event
 from .replay import recorded_requests
 
 
-def read_recordings(path, *, history_complete=True):
+def read_recordings(path, *, history_complete=True, _hasher=None):
     cases = []
-    with path.open() as stream:
-        events = (single_agent_event(load_json(line)) for line in stream if line.strip())
+
+    def events_from(stream):
+        for line in stream:
+            if _hasher is not None:
+                _hasher.update(line)
+            if line.strip():
+                yield single_agent_event(load_json(line.decode("utf-8")))
+
+    with path.open("rb") as stream:
+        events = events_from(stream)
         for request, history, missing in recorded_requests(events):
             if len(cases) == 200:
                 raise ValueError("Select an export with at most 200 recorded requests")
@@ -31,7 +40,8 @@ def read_recordings(path, *, history_complete=True):
 
 def discover(path, *, history_complete=True):
     """Find earlier successful actions common to the complete target requests in two or more sessions."""
-    corpus = read_recordings(path, history_complete=history_complete)
+    hasher = hashlib.sha256()
+    corpus = read_recordings(path, history_complete=history_complete, _hasher=hasher)
     common, sessions, counts = {}, defaultdict(set), defaultdict(int)
     excluded = 0
     for case in corpus["cases"]:
@@ -78,6 +88,7 @@ def discover(path, *, history_complete=True):
         "format": "leanguard.discovery",
         "version": 1,
         "suggestions": suggestions,
+        "file_sha256": hasher.hexdigest(),
         "excluded_requests": excluded,
         "requests": len(corpus["cases"]),
         "assumption": "Correlations in complete recorded requests need independent procedure review.",

@@ -33,6 +33,23 @@ historical evidence in the same review. Report each counterexample, inconclusive
 tool alongside the native examples and proof assumptions. The trusted operator
 reviews the resulting bundle and controls activation.
 
+## Govern an MCP agent
+
+When an operator asks to govern an agent, use `docs/governance.md` from this
+checkout. Identify the trusted inventory command, adapter units and the sources
+to include. Resume the existing project for that agent. Import source files and
+use `learn` for a selected recording. Read the translation packet and suggest a
+controlled clause or a clarification for each cited passage. A model draft is
+advisory. Present unresolved questions, conflicting thresholds, unsupported
+facts and any trust in agent inputs to the human operator.
+
+Use the dashboard for passage decisions. Check the candidate against the resolved
+obligations and recorded sessions. Show the effect of dropping or editing a rule
+with the baseline bundle and explain any partial or inconclusive results. Present
+the exact bundle digest for the operator to review. Use the selected deployment
+revision for shadowing, promotion or rollback when the operator requests it.
+Keep the manager capability and the review key with their respective authorities.
+
 ## Authoring
 
 - Before writing rules, pin down the tool schemas, the authoritative facts and their

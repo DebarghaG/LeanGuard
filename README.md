@@ -55,6 +55,11 @@ The [policy assessment prototype](docs/policy-assessment.md) turns a refund proc
 and tool catalog into a native pack, checks safety claims in Lean, and replays
 example sessions or recorded calls before operator review.
 
+On the `prototype/greenlight` branch, the [operator walkthrough](docs/governance.md)
+takes that procedure through a live MCP deployment. It imports source passages,
+records human decisions, compares reviewed versions against the same history and
+runs a refund service through shadow evaluation, promotion and rollback.
+
 ## Writing a policy
 
 A policy pack is a list of named rules:

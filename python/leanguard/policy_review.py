@@ -277,14 +277,19 @@ def record_review(directory, decision, key_path):
     }
 
 
-def verify_for_activation(directory, review, key_path):
-    verified = verify_bundle(directory)
+def authenticate_review(review, key_path):
     payload = {key: value for key, value in review.items() if key != "mac"}
     expected = hmac.new(_key(key_path), canonical(payload).encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, str(review.get("mac", ""))):
         raise ValueError("Unauthenticated local review")
     if payload.get("format") != "leanguard.local-review" or payload.get("version") != 1:
         raise ValueError("Unsupported local review")
+    return payload
+
+
+def verify_for_activation(directory, review, key_path):
+    payload = authenticate_review(review, key_path)
+    verified = verify_bundle(directory)
     if (
         payload.get("decision") != "accept"
         or payload.get("bundle_sha256") != verified["bundle_sha256"]

@@ -34,11 +34,14 @@ structure Runtime where
   history : History := []
   version : Nat := 0
   agents : MultiAgent.State := {}
+  /-- Independent history for shadow evaluation; it never participates in admission. -/
+  auditHistory : History := []
 
 def manifest (pack : PolicyPack) : Json :=
   Json.mkObj [
     ("domain", toJson pack.name),
     ("protocol", toJson (1 : Nat)),
+    ("audit_stream_version", toJson (1 : Nat)),
     ("schemas", Json.mkObj pack.schemas),
     ("schema_max_depth", toJson (64 : Nat)),
     ("inspection", inspectPack pack),
@@ -82,6 +85,23 @@ def handleWith (resolve : String → Except String PolicyPack) (s : Runtime) (in
   if op == "status" then
     return (s, Json.mkObj [("version", toJson s.version), ("events", toJson s.history.length)])
   let e ← eventFromJson (← field input "event")
+  if op == "audit_append" then
+    let h := s.auditHistory
+    let next ← if e.kind == "request" then do
+      let dispatched ← Data.bool input "dispatched"
+      pure (reserve dispatched e (e :: h))
+    else if ["success", "failure", "unknown"].contains e.kind then do
+      let some d := h.find? (fun d ↦ d.id == e.id && d.kind == "dispatch")
+        | throw "audit outcome without recorded dispatch"
+      pure ({ e with factsJson := d.factsJson } :: h)
+    else pure (e :: h)
+    return ({ s with auditHistory := next }, Json.mkObj [("version", toJson s.version)])
+  if op == "audit_current" then
+    let pack ← resolve s.domain
+    let ctx : Context := ⟨e, ← field input "arguments", ← field input "facts", e :: s.auditHistory⟩
+    let decision := decidePolicy pack ctx
+    return (s, Json.mkObj [("allow", toJson decision.allow), ("reasons", toJson decision.reasons),
+      ("errors", toJson decision.errors)])
   if op == "audit" then
     let events ← (← Data.array input "history").toList.mapM eventFromJson
     let arguments ← field input "arguments"
@@ -169,7 +189,7 @@ def handleWith (resolve : String → Except String PolicyPack) (s : Runtime) (in
       pure { e with factsJson := "{}" }
     let next := { s with history := e :: s.history, version := s.version + 1 }
     return (next, Json.mkObj [("version", toJson next.version)])
-  if op == "admit" then
+  if op == "admit" || op == "admit_reviewed" then
     let arguments ← field input "arguments"
     let facts ← field input "facts"
     let e := { e with
@@ -193,6 +213,16 @@ def handleWith (resolve : String → Except String PolicyPack) (s : Runtime) (in
     let decision := if s.agents.enabled then
       MultiAgent.decideAdmission pack context authority
       else MultiAgent.restrict policy authority
+    -- A reviewed deployment can narrow the installed pack for this admission. Persisting
+    -- the gate in the command makes reservation and recovery use the same verdict.
+    let decision ← if op == "admit_reviewed" then do
+      let gate ← field input "reviewed"
+      let allowed ← Data.bool gate "allow"
+      pure { decision with
+        allow := combineExternal decision.allow (some allowed)
+        evidence := []
+        reasons := if allowed then decision.reasons else decision.reasons ++ ["reviewed_policy"] }
+    else pure decision
     let agents := if decision.allow then
       MultiAgent.charge s.agents (authority.toOption.getD []) e.amount else s.agents
     let next := { s with

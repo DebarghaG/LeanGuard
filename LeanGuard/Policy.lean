@@ -114,6 +114,35 @@ def observed (actions : List String) : Formula Check :=
         sameResource r e && sameConversation r e && r.workflow == e.workflow && e.kind == "success" &&
           actions.contains e.action) })))
 
+/-- A prior successful observation on the same resource and workflow must return a true
+flag and carry the same string identifier as the current normalized request. The inclusive
+time limit is measured from this request to the success event. -/
+def observedResult (action field flag : String) (seconds : Nat) : Formula Check :=
+  .atom {
+    name := "correlated_success"
+    inspection := some (Json.mkObj [("kind", toJson "correlated_success"),
+      ("action", toJson action), ("field", toJson field), ("flag", toJson flag),
+      ("seconds", toJson seconds)])
+    run := fun c ↦ .ok (match (Data.str c.arguments field).toOption with
+      | none => false
+      | some value => c.history.tail.any fun e ↦
+        let r := c.request
+        sameResource r e && sameConversation r e && e.workflow == r.workflow &&
+          e.kind == "success" && e.action == action && e.time ≤ r.time &&
+          r.time - e.time ≤ seconds &&
+          (Json.parse e.inputJson >>= fun j ↦ Data.str j field).toOption == some value &&
+          (Json.parse e.outputJson >>= fun j ↦ Data.bool j flag).toOption == some true) }
+
+/-- An actual event in the strict past supports the call under this obligation. -/
+def HasCorrelatedSuccess (c : Context) (action field flag : String) (seconds : Nat) : Prop :=
+  ∃ e ∈ c.history.tail, ∃ value : String,
+    e.principal = c.request.principal ∧ e.session = c.request.session ∧
+    e.workflow = c.request.workflow ∧ e.resource = c.request.resource ∧
+    e.kind = "success" ∧ e.action = action ∧ e.time ≤ c.request.time ∧
+    c.request.time - e.time ≤ seconds ∧ (Data.str c.arguments field).toOption = some value ∧
+    (Json.parse e.inputJson >>= fun j ↦ Data.str j field).toOption = some value ∧
+    (Json.parse e.outputJson >>= fun j ↦ Data.bool j flag).toOption = some true
+
 def neverDispatched (actions : List String) : Formula Check :=
   .neg (.once none (.atom {
     name := "resource_dispatch"
@@ -188,6 +217,17 @@ def validationErrors (pack : PolicyPack) (ctx : Context) : List String :=
 
 def atomValue (ctx : Context) (a : Check) (h : History) : Bool :=
   ((a.run { ctx with history := h }).toOption).getD false
+
+theorem observedResult_sound (c : Context) (action field flag : String) (seconds : Nat)
+    (h : evaluate (atomValue c) (observedResult action field flag seconds) c.history = true) :
+    HasCorrelatedSuccess c action field flag seconds := by
+  cases read : Data.str c.arguments field with
+  | error err => simp [observedResult, evaluate, atomValue, read, Except.toOption] at h
+  | ok value =>
+    simp [observedResult, evaluate, atomValue, read, Except.toOption, sameResource,
+      samePrincipal, sameConversation, Bool.and_eq_true] at h
+    obtain ⟨e, mem, properties⟩ := h
+    exact ⟨e, mem, value, by simp [read, Except.toOption]; grind⟩
 
 theorem evaluate_integerAtMost (c : Context) (field : String) (limit : Nat) (n : Int)
     (read : (Data.field c.arguments field >>= Json.getInt?) = .ok n) :
