@@ -36,7 +36,7 @@ Given a chronological `GuardHost.events()` JSONL file, `leanguard-govern learn P
 
 ## Translate and settle clarifications
 
-You can resolve source passages directly or ask a model to draft them. The packet includes the catalog, supported grammar, source hashes, stable passage IDs and project revision. The command translator takes this packet on stdin and returns JSON on stdout. A chat completions endpoint receives the catalog and cited passages. Remote endpoints require HTTPS. An optional credential comes from the environment variable named by the operator.
+You can resolve source passages directly or ask a model to draft them. The packet includes the catalog, supported grammar, source hashes, stable passage IDs and project revision. The command translator takes this packet on stdin and returns JSON on stdout. A chat completions endpoint with JSON Schema structured output receives the catalog and cited passages. The response schema constrains citations and clause syntax. The host separately validates tool fields and coverage. Remote endpoints require HTTPS. An optional credential comes from the environment variable named by the operator. For a vLLM reasoning model such as Qwen3.5, pass `--no-thinking` to reserve the response budget for the draft.
 
 ```sh
 leanguard-govern translate-api "$work/project" \

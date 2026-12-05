@@ -170,13 +170,26 @@ def test_model_endpoint_cannot_approve_and_pins_revision(tmp_path, monkeypatch):
         try:
             monkeypatch.setenv("TEST_GOVERN_TOKEN", "local-dummy")
             url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
-            project.translate_api(url, "local", "TEST_GOVERN_TOKEN")
+            project.translate_api(url, "local", "TEST_GOVERN_TOKEN", no_thinking=True)
             drafts[0]["status"] = "accepted"
             with pytest.raises(ValueError, match="Draft needs"):
                 project.translate_api(url, "local")
         finally:
             server.shutdown()
             worker.join()
+    import re
+
+    payload = seen[0][2]
+    assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+    schema = payload["response_format"]["json_schema"]["schema"]["properties"]["drafts"]["items"][
+        "properties"
+    ]
+    pattern = schema["clauses"]["items"]["pattern"]
+    assert schema["passage"]["enum"] == ["s1.l1"] and re.fullmatch(pattern, TEXT)
+    assert not re.fullmatch(pattern, "The staff may refund.") and not re.fullmatch(
+        pattern, "Permit missing."
+    )
+    assert "chat_template_kwargs" not in seen[1][2]
     assert seen[0][0:2] == ("/v1/chat/completions", "Bearer local-dummy")
     assert [m["role"] for m in seen[0][2]["messages"]] == ["system", "user"]
     assert project.state()["passages"][0]["decision"] is None
@@ -500,3 +513,15 @@ def test_baseline_units_and_runtime_inventory_mismatch(live_target, tmp_path):
     result = command("serve-refunds", dep.directory, "--principal", "p", "--session", "s")
     assert result.returncode == 2 and "adapter and deployment catalog differ" in result.stderr
     assert not (dep.directory / "refunds.sqlite").exists()
+
+
+@pytest.mark.live
+def test_local_qwen_drafts_a_permission_without_approving(tmp_path):
+    project = Project.create(tmp_path / "project", CATALOG)
+    project.import_source("support.txt", "Support staff may look up an order.")
+    project.translate_api(
+        "http://127.0.0.1:18000/v1/chat/completions", "Qwen/Qwen3.5-4B", no_thinking=True
+    )
+    passage = project.state()["passages"][0]
+    assert passage["decision"] is None
+    assert passage["history"][-1]["detail"]["clauses"] == ["Permit lookup."]

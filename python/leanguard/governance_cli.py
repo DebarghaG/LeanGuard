@@ -90,6 +90,11 @@ def main():
     c.add_argument("--endpoint", required=True)
     c.add_argument("--model", required=True)
     c.add_argument("--token-env")
+    c.add_argument(
+        "--no-thinking",
+        action="store_true",
+        help="Disable reasoning in compatible vLLM chat templates",
+    )
     parsers["draft"].add_argument("response", type=Path)
     parsers["decisions"].add_argument("response", type=Path)
     c = parsers["decide"]
@@ -178,7 +183,7 @@ def run(a):
         if op == "learn":
             return project.import_patterns(a.events, history_complete=not a.incomplete_history)
         if op == "translate-api":
-            project.translate_api(a.endpoint, a.model, a.token_env)
+            project.translate_api(a.endpoint, a.model, a.token_env, no_thinking=a.no_thinking)
         if op == "draft":
             project.draft(read(a.response))
         if op == "decisions":

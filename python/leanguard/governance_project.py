@@ -3,6 +3,7 @@
 import hashlib
 import os
 import pwd
+import re
 import sqlite3
 import subprocess
 import time
@@ -13,10 +14,42 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .engine import canonical, digest
-from .policy_assessment import assess, parse_procedure, propose
+from .policy_assessment import GRAMMAR, NAME, assess, parse_procedure, propose
 from .policy_authoring import load_json
 
 STATES = {"accepted", "partial", "omitted", "unenforceable", "superseded"}
+
+
+def translation_schema(packet):
+    """Constrain the model response to cited IDs and the same syntax the parser accepts."""
+    identifiers = set()
+    for tool in packet["catalog"]["tools"]:
+        identifiers.add(tool["name"])
+        for key in ("schema", "result_schema"):
+            identifiers.update(
+                k for k in tool.get(key, {}).get("properties", {}) if re.fullmatch(NAME, k)
+            )
+    names = "(" + "|".join(n.replace(".", r"\.") for n in sorted(identifiers)) + ")"
+    pattern = "^(" + "|".join(template.replace(NAME, names) for template in GRAMMAR.values()) + ")$"
+    citation = {"type": "string", "enum": [p["id"] for p in packet["passages"]]}
+    if not citation["enum"]:
+        raise ValueError("Import sources before requesting a translation")
+    item = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["passage", "clauses", "questions"],
+        "properties": {
+            "passage": citation,
+            "clauses": {"type": "array", "items": {"type": "string", "pattern": pattern}},
+            "questions": {"type": "array", "items": {"type": "string"}},
+        },
+    }
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["drafts"],
+        "properties": {"drafts": {"type": "array", "items": item}},
+    }
 
 
 class Project:
@@ -218,7 +251,7 @@ class Project:
         )
         self.draft(load_json(result.stdout), provider=Path(command[0]).name)
 
-    def translate_api(self, endpoint, model, token_env=None):
+    def translate_api(self, endpoint, model, token_env=None, *, no_thinking=False):
         """Exchange a packet with an explicitly selected chat-completions endpoint."""
         address = urlsplit(endpoint)
         if (
@@ -239,7 +272,15 @@ class Project:
         payload = {
             "model": model,
             "temperature": 0,
-            "response_format": {"type": "json_object"},
+            "max_tokens": min(16384, max(1536, 500 * len(packet["passages"]))),
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "policy_drafts",
+                    "strict": True,
+                    "schema": translation_schema(packet),
+                },
+            },
             "messages": [
                 {
                     "role": "system",
@@ -254,6 +295,8 @@ class Project:
                 },
             ],
         }
+        if no_thinking:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         headers = {"Content-Type": "application/json"}
         if token_env:
             token = os.environ.get(token_env)
