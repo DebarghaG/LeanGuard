@@ -16,6 +16,20 @@ from .policy_authoring import load_json, source_provenance
 from .replay import audit
 
 
+def single_agent_event(event):
+    if not isinstance(event, dict):
+        raise TypeError("Recorded events must be objects")
+    if event.get("kind") in {
+        "agent_enable",
+        "agent_grant",
+        "agent_revoke",
+        "task_update",
+        "stream_error",
+    } or any(event.get(key) for key in ("actor", "workflow", "delegation", "peer")):
+        raise ValueError("Delegated scenario replay requires the multi-agent conformance tools")
+    return event
+
+
 def run_scenarios(binary, domain, corpus):
     if not isinstance(corpus, dict) or set(corpus) != {"format", "version", "cases"}:
         raise ValueError("Expected a versioned scenario corpus")
@@ -53,13 +67,8 @@ def run_scenarios(binary, domain, corpus):
                 not isinstance(event, dict) for event in case["history"]
             ):
                 raise ValueError("Scenario events must be objects")
-            if any(
-                any(event.get(key) for key in ["actor", "workflow", "delegation", "peer"])
-                for event in [case["request"], *case["history"]]
-            ):
-                raise ValueError(
-                    "Delegated scenario replay is not supported; use the multi-agent conformance tools"
-                )
+            for event in [case["request"], *case["history"]]:
+                single_agent_event(event)
             result = audit(
                 engine,
                 case["request"],
@@ -121,7 +130,9 @@ def _sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def create_bundle(build_directory, output_directory, corpus, *, include_scenario_data=False):
+def create_bundle(
+    build_directory, output_directory, corpus, *, include_scenario_data=False, assessment=None
+):
     source, target = Path(build_directory).resolve(), Path(output_directory).resolve()
     build = load_json((source / "build.json").read_text())
     if build.get("format") != "leanguard.build" or build.get("version") != 1:
@@ -143,6 +154,12 @@ def create_bundle(build_directory, output_directory, corpus, *, include_scenario
         raise ValueError("Compiled artifact changed")
     document = load_json((source / "policy.json").read_text())
     results = run_scenarios(binary, document["name"], corpus)
+    if assessment is not None and (
+        assessment["engine_sha256"] != results["engine_sha256"]
+        or assessment["candidate_sha256"] != digest(document)
+        or assessment["review_corpus_sha256"] != results["corpus_sha256"]
+    ):
+        raise ValueError("Assessment and review inputs differ")
     target.mkdir(parents=True)
     for name in build["files"]:
         shutil.copyfile(source / name, target / name)
@@ -161,6 +178,11 @@ def create_bundle(build_directory, output_directory, corpus, *, include_scenario
             "note": "Scenario inputs, facts and diagnostics omitted; full replay needs the private corpus.",
         }
         (target / "results.json").write_text(canonical(summary) + "\n")
+    if assessment is not None:
+        simulation = [{"id": c["id"], "assessment": c["assessment"]} for c in results["cases"]]
+        (target / "assessment.json").write_text(
+            canonical({**assessment, "simulation": simulation}) + "\n"
+        )
     manifest = {
         "format": "leanguard.review-bundle",
         "version": 1,

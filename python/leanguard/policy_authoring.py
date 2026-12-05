@@ -179,7 +179,7 @@ def _schema(value, depth=0):
     raise ValueError("Unsupported schema; use primitives, object, array, or a string enum")
 
 
-def _condition(value, tools, depth=0):
+def _condition(value, tools, scoped_schemas, depth=0):
     if depth > 32:
         raise ValueError("Condition exceeds 32 levels")
     if not isinstance(value, dict):
@@ -190,6 +190,15 @@ def _condition(value, tools, depth=0):
     if kind in {"always", "never", "single_flight"}:
         _object(value, ["kind"])
         return {"always": ".top", "never": ".bot", "single_flight": "singleFlight"}[kind]
+    if kind == "integer_at_most":
+        _object(value, ["kind", "field", "limit"])
+        field = _text(value["field"], "Integer field")
+        for schema in scoped_schemas:
+            if field not in schema["required"] or schema["properties"][field] != {
+                "type": "integer"
+            }:
+                raise ValueError(f"{field} must be a required integer for each scoped tool")
+        return f"(integerAtMost {_quote(field)} {_natural(value['limit'])})"
     if kind == "approval":
         _object(value, ["kind", "seconds"])
         return (
@@ -212,10 +221,10 @@ def _condition(value, tools, depth=0):
         )
     if kind in {"all", "any"}:
         _object(value, ["kind", "left", "right"])
-        return f"(.{'conj' if kind == 'all' else 'disj'} {_condition(value['left'], tools, depth + 1)} {_condition(value['right'], tools, depth + 1)})"
+        return f"(.{'conj' if kind == 'all' else 'disj'} {_condition(value['left'], tools, scoped_schemas, depth + 1)} {_condition(value['right'], tools, scoped_schemas, depth + 1)})"
     if kind == "not":
         _object(value, ["kind", "child"])
-        return f"(.neg {_condition(value['child'], tools, depth + 1)})"
+        return f"(.neg {_condition(value['child'], tools, scoped_schemas, depth + 1)})"
     # Arbitrary Lean and opaque inspection nodes are intentionally not editable input.
     raise ValueError(f"Unsupported condition kind: {kind}")
 
@@ -262,7 +271,8 @@ def generate_lean(document):
         if not set(rule["actions"]) <= set(names):
             raise ValueError("Rule actions need declared tool schemas")
         source = _quote(_text(rule["source"], "Source clause"))
-        condition = _condition(rule["condition"], set(names))
+        scoped_schemas = [tool["schema"] for tool in tools if tool["name"] in rule["actions"]]
+        condition = _condition(rule["condition"], set(names), scoped_schemas)
         compiled.append(f"    {rule['effect']} {_quote(identifier)} {actions} {condition} {source}")
     return "\n".join(
         [

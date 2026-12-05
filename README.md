@@ -49,6 +49,12 @@ project publishes under the Apache License 2.0. The
 platform wheels, which bundle the native engine and need only Linux and Python
 3.12 at runtime.
 
+## Check a procedure locally
+
+The [policy assessment prototype](docs/policy-assessment.md) turns a refund procedure
+and tool catalog into a native pack, checks safety claims in Lean, and replays
+example sessions or recorded calls before operator review.
+
 ## Writing a policy
 
 A policy pack is a list of named rules:

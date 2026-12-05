@@ -95,7 +95,8 @@ def handleWith (resolve : String → Except String PolicyPack) (s : Runtime) (in
     let values := (pack.rules.filter (fun r ↦ r.applies e.action)).map fun r ↦
       (r.id, toJson (evaluate (atomValue ctx) r.condition ctx.history))
     let decision := decidePolicy pack ctx
-    let decision := if e.delegation.isEmpty then decision else
+    let needsAuthority := !e.delegation.isEmpty || events.any (·.kind == "agent_enable")
+    let decision := if !needsAuthority then decision else
       { decision with allow := false, errors := decision.errors ++
         ["multi-agent authority requires native journal replay"] }
     return (s, Json.mkObj [("version", toJson s.version),

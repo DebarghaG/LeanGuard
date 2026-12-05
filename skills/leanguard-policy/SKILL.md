@@ -12,6 +12,27 @@ from that same checkout: `docs/native-dsl.md` for the policy language and
 from a copy of `examples/custom_policy/`. Anyone who only runs a prebuilt policy needs
 neither this skill nor Lean.
 
+## Assess an existing procedure
+
+For a pre-enforcement review, use the local assessment workflow when a procedure
+describes permits, forbids, approvals, integer thresholds or successful prior calls.
+Identify the declared tool schemas and the source clause behind each restriction.
+Translate supported clauses into the controlled sentences in
+`docs/policy-assessment.md`. Keep the original procedure beside that translation
+so the operator can check scope, units and who supplies approval. Surface any
+clause the sentence templates cannot express.
+
+Run `leanguard-policy propose CATALOG PROCEDURE` to obtain an editable candidate.
+Run `leanguard-policy assess CATALOG PROCEDURE OUTPUT --project CHECKOUT` to
+compile the candidate and check the independent procedure. For an edited
+candidate, pass `--candidate FILE` and retain the original procedure. Run
+`leanguard-policy discover EVENTS.jsonl` to find repeated prior-success patterns
+in a chronological journal export. Compare suggestions with the written procedure.
+Pass `--events EVENTS.jsonl` or `--recordings SCENARIOS.json` to replay the
+historical evidence in the same review. Report each counterexample, inconclusive check and unreachable
+tool alongside the native examples and proof assumptions. The trusted operator
+reviews the resulting bundle and controls activation.
+
 ## Authoring
 
 - Before writing rules, pin down the tool schemas, the authoritative facts and their

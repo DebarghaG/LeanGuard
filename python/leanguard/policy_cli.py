@@ -6,7 +6,9 @@ from pathlib import Path
 
 from .engine import Engine
 from .inspection import inspect_policy
+from .policy_assessment import assess, parse_procedure, propose
 from .policy_authoring import compile_document, example_document, generate_lean, load_json
+from .policy_recordings import discover, read_recordings
 from .policy_review import (
     compare_policies,
     create_bundle,
@@ -15,6 +17,13 @@ from .policy_review import (
     run_scenarios,
     verify_for_activation,
 )
+
+
+def _read_object(path):
+    value = load_json(path.read_text())
+    if not isinstance(value, dict):
+        raise TypeError(f"Expected a JSON object in {path}")
+    return value
 
 
 def main():
@@ -61,7 +70,64 @@ def main():
     verify.add_argument("directory", type=Path)
     verify.add_argument("review", type=Path)
     verify.add_argument("--key", type=Path, required=True)
+    proposal = sub.add_parser("propose", help="Draft a native policy from a controlled procedure")
+    assess_parser = sub.add_parser(
+        "assess", help="Check a candidate against the original procedure"
+    )
+    for command in (proposal, assess_parser):
+        command.add_argument("catalog", type=Path)
+        command.add_argument("procedure", type=Path)
+    assess_parser.add_argument("directory", type=Path, help="New output directory")
+    assess_parser.add_argument("--project", required=True, type=Path)
+    assess_parser.add_argument("--candidate", type=Path, help="Edited leanguard.policy document")
+    logs = assess_parser.add_mutually_exclusive_group()
+    logs.add_argument("--recordings", type=Path, help="Recorded normalized scenario corpus")
+    logs.add_argument("--events", type=Path, help="Chronological GuardHost journal export (JSONL)")
+    discovery = sub.add_parser(
+        "discover", help="Suggest observation clauses from recorded sessions"
+    )
+    discovery.add_argument("events", type=Path)
+    for command in (assess_parser, discovery):
+        command.add_argument(
+            "--incomplete-history", action="store_true", help="Mark the JSONL export incomplete"
+        )
     args = parser.parse_args()
+    if args.command == "discover":
+        try:
+            print(
+                json.dumps(
+                    discover(args.events, history_complete=not args.incomplete_history), indent=2
+                )
+            )
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(str(error))
+        return
+    if args.command in {"propose", "assess"}:
+        try:
+            catalog = load_json(args.catalog.read_text())
+            procedure = args.procedure.read_text()
+            if args.command == "propose":
+                print(json.dumps(propose(catalog, parse_procedure(procedure)), indent=2))
+                return
+            if args.incomplete_history and args.events is None:
+                parser.error("--incomplete-history requires --events")
+            recordings = _read_object(args.recordings) if args.recordings else None
+            if args.events:
+                recordings = read_recordings(
+                    args.events, history_complete=not args.incomplete_history
+                )
+            report = assess(
+                catalog,
+                procedure,
+                args.directory,
+                args.project,
+                candidate=_read_object(args.candidate) if args.candidate else None,
+                recordings=recordings,
+            )
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(str(error))
+        print(json.dumps(report, indent=2))
+        raise SystemExit({"passed": 0, "failed": 1, "inconclusive": 2}[report["status"]])
     if args.command == "new":
         print(json.dumps(example_document(), indent=2))
     elif args.command == "generate":

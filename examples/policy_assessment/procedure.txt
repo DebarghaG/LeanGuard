@@ -1,0 +1,3 @@
+Permit refund.
+Require approval for refund when amount_cents exceeds 50000.
+Forbid erase_account.

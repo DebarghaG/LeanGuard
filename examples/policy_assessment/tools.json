@@ -1,0 +1,15 @@
+{
+  "name": "refunds",
+  "units": "amount_cents is the normalized integer refund amount in USD cents.",
+  "tools": [
+    {
+      "name": "refund",
+      "schema": {
+        "type": "object",
+        "properties": {"amount_cents": {"type": "integer"}},
+        "required": ["amount_cents"]
+      }
+    },
+    {"name": "erase_account", "schema": {"type": "object", "properties": {}, "required": []}}
+  ]
+}

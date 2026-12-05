@@ -36,6 +36,9 @@ def _validate(event: TraceEvent) -> None:
     for field in ("id", "kind", "principal", "session", "action", "resource", "binding"):
         if not isinstance(event.get(field), str):
             raise TypeError(f"event {field} must be a string")
+    for field in ("actor", "workflow", "delegation", "peer"):
+        if field in event and not isinstance(event[field], str):
+            raise TypeError(f"event {field} must be a string")
     if not all(event[field] for field in ("id", "principal", "session", "action")):
         raise ValueError("empty event identity or action")
     if event["kind"] not in KINDS:
@@ -104,6 +107,26 @@ def audit(
     }
 
 
+def recorded_requests(events: Iterable[TraceEvent]):
+    """Yield each request, its borrowed chronological prefix, and accumulated evidence gaps."""
+    history = []
+    missing = []
+    for event in events:
+        event = deepcopy(event)  # Streaming importers may reuse a mutable record buffer.
+        if not isinstance(event, dict):
+            raise TypeError("Recorded events must be objects")
+        _validate(event)
+        if history and event["time"] < history[-1]["time"]:
+            raise ValueError("history must be chronological")
+        labels = event.get("missing_evidence", [])
+        if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
+            raise ValueError("missing_evidence must be a list of strings")
+        missing = list(dict.fromkeys([*missing, *labels]))
+        if event["kind"] == "request":
+            yield event, history, missing
+        history.append(event)
+
+
 def replay(
     engine: Engine,
     events: Iterable[TraceEvent],
@@ -115,19 +138,7 @@ def replay(
     A record may list `missing_evidence` labels; they carry over to every later
     request. `GuardHost.events()` produces records in this format.
     """
-    history = []
-    missing = []
-    for event in events:
-        event = deepcopy(event)  # Streaming importers may reuse a mutable record buffer.
-        _validate(event)
-        if history and event["time"] < history[-1]["time"]:
-            raise ValueError("history must be chronological")
-        labels = event.get("missing_evidence", [])
-        if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
-            raise ValueError("missing_evidence must be a list of strings")
-        missing = list(dict.fromkeys([*missing, *labels]))
-        if event["kind"] == "request":
-            yield audit(
-                engine, event, history, history_complete=history_complete, missing_evidence=missing
-            )
-        history.append(event)
+    for event, history, missing in recorded_requests(events):
+        yield audit(
+            engine, event, history, history_complete=history_complete, missing_evidence=missing
+        )

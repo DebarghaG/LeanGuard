@@ -23,14 +23,16 @@ Version 1 requires an explicit pack name, adapter unit description, tool schemas
 and rules with stable IDs, action scopes, effects and source clauses. Supported
 conditions are always/never, approval with an explicit optional time window,
 successful resource observation, never-dispatched actions, quota, single-flight,
-and Boolean combinations. Arbitrary Lean predicates and inspection documents are
-not editable authoring input. Keep custom packs in Lean and inspect them as
+integer argument upper bounds, and Boolean combinations. Arbitrary Lean predicates
+and inspection documents are not editable authoring input. Keep custom packs in Lean and inspect them as
 read-only; unsupported edits fail rather than discarding code.
 
 The templates have concrete semantics:
 
 - Approval matches the exact binding and authority, is single-use, and must be
   unrevoked. A null window is unbounded; integer windows are inclusive seconds.
+- An integer upper bound checks a required integer argument against an inclusive limit.
+  Every scoped tool must declare that field in its schema.
 - Observation requires a successful prior action on the same resource in the
   same principal, conversation and workflow. It has no time limit in this template.
 - Quotas count all of the principal's dispatches in the window, including failed

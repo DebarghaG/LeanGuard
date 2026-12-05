@@ -121,6 +121,15 @@ def neverDispatched (actions : List String) : Formula Check :=
     run := fun c ↦ .ok (c.history.head?.any fun e ↦
       sameResource c.request e && e.kind == "dispatch" && actions.contains e.action) }))
 
+/-- An integer argument bound in the adapter's normalized request. -/
+def integerAtMost (field : String) (limit : Nat) : Formula Check := .atom {
+  name := "integer_at_most"
+  inspection := some (Json.mkObj [("kind", toJson "integer_at_most"), ("field", toJson field),
+    ("limit", toJson limit)])
+  run := fun c ↦ do
+    let value ← (← Data.field c.arguments field).getInt?
+    return value ≤ (limit : Int) }
+
 def countEvents (h : History) (p : Event → Bool) : Nat := (h.filter p).length
 def sumEvents (h : History) (p : Event → Bool) : Nat :=
   (h.filter p).foldl (fun n e ↦ n + e.amount) 0
@@ -179,6 +188,20 @@ def validationErrors (pack : PolicyPack) (ctx : Context) : List String :=
 
 def atomValue (ctx : Context) (a : Check) (h : History) : Bool :=
   ((a.run { ctx with history := h }).toOption).getD false
+
+theorem evaluate_integerAtMost (c : Context) (field : String) (limit : Nat) (n : Int)
+    (read : (Data.field c.arguments field >>= Json.getInt?) = .ok n) :
+    evaluate (atomValue c) (integerAtMost field limit) c.history = decide (n ≤ (limit : Int)) := by
+  cases hf : Data.field c.arguments field with
+  | error e => simp [hf, Bind.bind, Except.bind] at read
+  | ok j =>
+    cases hj : j.getInt? with
+    | error e => simp [hf, hj, Bind.bind, Except.bind] at read
+    | ok i =>
+      simp [hf, hj, Bind.bind, Except.bind] at read
+      subst n
+      simp [integerAtMost, evaluate, atomValue, hf, hj, Bind.bind, Except.bind, pure,
+        Except.pure, Except.toOption]
 
 /-- Evaluates a pack. Any evaluation error at a position the formula looks at denies the call. -/
 def decidePolicy (pack : PolicyPack) (ctx : Context) : Decision :=
