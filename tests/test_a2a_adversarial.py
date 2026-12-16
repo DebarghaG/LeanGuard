@@ -201,6 +201,22 @@ def task_delta(kind, id, context):
 
 
 @pytest.mark.parametrize("kind", ["statusUpdate", "artifactUpdate"])
+async def test_unary_send_rejects_stream_updates_even_for_known_task(setup, kind):
+    host, _, transport, client, _ = setup
+    assert (await client.send("remote", message()))["outcome"] == "success"
+    transport.frames = [task_delta(kind, "task-1", "context-1")]
+    result = await client.send("remote", message(messageId="followup", taskId="task-1"))
+    assert result["outcome"] == "unknown"
+    assert client.task("remote", "task-1")["state"] == "working"
+    assert not any(
+        e["id"] == result["request_id"] and e["kind"] == "task_update" for e in host.events()
+    )
+    retry = await client.send("remote", message(messageId="retry"))
+    assert not retry["allow"] and "agents.no_unresolved_send" in retry["reasons"]
+    assert len(transport.calls) == 2
+
+
+@pytest.mark.parametrize("kind", ["statusUpdate", "artifactUpdate"])
 @pytest.mark.parametrize("shared_context", [False, True])
 async def test_stream_cannot_update_another_owned_task(setup, kind, shared_context):
     host, _, transport, client, _ = setup

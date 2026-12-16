@@ -147,11 +147,17 @@ def test_recovery_preserves_grants_budgets_and_revocations(host):
 
 
 def test_trace_audits_do_not_misrepresent_missing_authority_as_allowed(host):
+    unscoped = host.execute("read", {})
+    assert not unscoped["allow"] and "agents.authority" in unscoped["reasons"]
     assert grant(host).execute("read", {})["allow"]
     with Engine("multiagent.example") as engine:
         rows = list(replay(engine, host.events()))
-    assert rows[-1]["assessment"] == "insufficient_evidence"
-    assert "journal replay" in rows[-1]["decision"]["errors"][0]
+    assert len(rows) == 2
+    assert rows[0]["request_id"] == unscoped["request_id"]
+    for row in rows:
+        assert row["assessment"] == "insufficient_evidence"
+        assert not row["decision"]["allow"]
+        assert "journal replay" in row["decision"]["errors"][0]
 
 
 def test_workflow_interleaving_does_not_remove_grant_witness(host):

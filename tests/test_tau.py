@@ -157,6 +157,160 @@ def test_airline_valid_cancellation(tmp_path):
         assert reservation.status == "cancelled"
 
 
+@pytest.fixture
+def telecom(tmp_path):
+    adapter = TauAdapter("telecom")
+    with GuardHost(
+        "telecom",
+        tmp_path / "journal.sqlite",
+        adapter,
+        principal="actor",
+        session="conversation",
+        clock=lambda: adapter.clock,
+    ) as host:
+        yield host
+
+
+def test_cached_tool_definitions_are_isolated_from_callers_and_validation_errors(
+    telecom, monkeypatch
+):
+    from jsonschema import ValidationError, validate
+
+    adapter = telecom.adapter
+    action = "get_customer_by_id"
+    schema = adapter.tool_schemas()[action]["parameters"]
+    with pytest.raises(ValidationError) as expected:
+        validate({}, schema)
+    diagnostic = str(expected.value)
+    schema.clear()
+    monkeypatch.setattr(adapter.environment, "get_tools", lambda: pytest.fail("regenerated tools"))
+    for _ in range(2):
+        with pytest.raises(ValidationError) as actual:
+            telecom.execute(action, {})
+        assert str(actual.value) == diagnostic
+        actual.value.schema.clear()
+    assert adapter.tool_schemas()[action]["parameters"]["required"] == ["customer_id"]
+    assert not telecom.events()
+
+
+def test_cached_schemas_still_check_live_state_for_approval(telecom):
+    first, other = telecom.adapter.environment.tools.db.customers[:2]
+    args = {"customer_id": first.customer_id}
+    action = "get_customer_by_id"
+    proposal = telecom.prepare(action, args)
+    other.full_name = "Changed record"
+    with pytest.raises(ValueError, match="state changed"):
+        telecom.confirm(proposal.id, True)
+    proposal = telecom.prepare(action, args)
+    telecom.confirm(proposal.id, True)
+    other.full_name = "Changed again"
+    denied = telecom.execute(action, args, proposal_id=proposal.id)
+    assert denied["reasons"] == ["stale_or_mismatched_confirmation"]
+    assert [e["kind"] for e in telecom.events()] == ["confirmed"]
+
+
+def test_lookup_identity_matches_chronological_resolver_after_restart(telecom, monkeypatch):
+    adapter = telecom.adapter
+    first, other = adapter.environment.tools.db.customers[:2]
+    action = "get_customer_by_id"
+    assert telecom.execute(action, {"customer_id": "missing"})["outcome"] == "failure"
+    assert telecom.execute(action, {"customer_id": first.customer_id})["outcome"] == "success"
+    telecom.observe_trusted("identity", other.customer_id)
+    assert adapter.resolve_identity(telecom.events()) == telecom.customer() == first.customer_id
+    telecom.close()
+    for session, expected in [("another", ""), ("conversation", first.customer_id)]:
+        with GuardHost(
+            "telecom",
+            telecom.database,
+            adapter,
+            principal="actor",
+            session=session,
+            clock=lambda: adapter.clock,
+        ) as host:
+            monkeypatch.setattr(host, "events", lambda: pytest.fail("rescanned journal"))
+            assert host.customer() == expected
+            if not expected:
+                host.observe_trusted("identity", other.customer_id)
+                assert host.customer() == other.customer_id
+
+
+@pytest.mark.parametrize("action", ["get_customer_by_name", "get_customer_by_phone"])
+def test_telecom_lookup_matches_backend_and_preserves_first_customer(telecom, action):
+    db = telecom.adapter.environment.tools.db
+    first, other = db.customers[:2]
+
+    def arguments(customer):
+        if action == "get_customer_by_name":
+            return {"full_name": customer.full_name.lower(), "dob": customer.date_of_birth}
+        phone = next(
+            line.phone_number
+            for line in db.lines
+            if line.line_id in customer.line_ids and line.phone_number != customer.phone_number
+        )
+        return {"phone_number": phone}
+
+    assert telecom.execute(action, arguments(first))["outcome"] == "success"
+    assert telecom.customer() == first.customer_id
+    denied = telecom.execute(action, arguments(other))
+    assert not denied["allow"] and "telecom.stable_identity" in denied["reasons"]
+    assert telecom.events()[-1]["kind"] == "request"
+    assert telecom.customer() == first.customer_id
+
+
+def test_telecom_name_lookup_requires_exactly_one_customer(telecom):
+    first, other = telecom.adapter.environment.tools.db.customers[:2]
+    other.full_name, other.date_of_birth = first.full_name, first.date_of_birth
+    for name in ("No Such Customer", first.full_name):
+        args = {"full_name": name, "dob": first.date_of_birth}
+        denied = telecom.execute("get_customer_by_name", args)
+        assert not denied["allow"] and "telecom.unique_name" in denied["reasons"]
+        assert telecom.customer() == ""
+    assert [e["kind"] for e in telecom.events()] == ["request", "request"]
+    result = telecom.execute("get_customer_by_id", {"customer_id": first.customer_id})
+    assert result["outcome"] == "success" and telecom.customer() == first.customer_id
+
+
+def test_telecom_ambiguous_phone_does_not_dispatch(telecom):
+    first, other = telecom.adapter.environment.tools.db.customers[:2]
+    other.phone_number = first.phone_number
+    with pytest.raises(ValueError, match="ambiguous"):
+        telecom.execute("get_customer_by_phone", {"phone_number": first.phone_number})
+    assert not telecom.events() and not telecom.customer()
+
+
+def test_declined_telecom_mutation_stops_before_admission(telecom):
+    from leanguard.tau import GuardedEnvironment
+
+    db = telecom.adapter.environment.tools.db
+    customer = db.customers[0]
+    line = next(line for line in db.lines if line.line_id in customer.line_ids)
+    line.roaming_enabled = True
+    args = {"customer_id": customer.customer_id, "line_id": line.line_id}
+    assert telecom.execute("get_customer_by_id", {"customer_id": customer.customer_id})["allow"]
+    wrapper = GuardedEnvironment(telecom, confirmation=lambda _: False)
+    with pytest.raises(PermissionError, match="confirmation_declined"):
+        wrapper.make_tool_call("disable_roaming", **args)
+    assert line.roaming_enabled
+    assert [e["kind"] for e in telecom.events() if e["action"] == "disable_roaming"] == ["revoked"]
+    GuardedEnvironment(telecom, confirmation=lambda _: True).make_tool_call(
+        "disable_roaming", **args
+    )
+    assert not line.roaming_enabled
+
+
+def test_mutation_exception_stays_uncertain_without_comparing_database_hashes(telecom, monkeypatch):
+    environment = telecom.adapter.environment
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("uncertain mutation")
+
+    monkeypatch.setattr(environment, "make_tool_call", fail)
+    monkeypatch.setattr(environment, "get_db_hash", lambda: pytest.fail("unexpected hash"))
+    monkeypatch.setattr(environment, "get_user_db_hash", lambda: pytest.fail("unexpected hash"))
+    with pytest.raises(RuntimeError, match="uncertain mutation"):
+        telecom.adapter.execute("disable_roaming", {})
+
+
 def test_telecom_overdue_status_and_actual_payment_request(tmp_path):
     from tau2.domains.telecom.data_model import BillStatus
 

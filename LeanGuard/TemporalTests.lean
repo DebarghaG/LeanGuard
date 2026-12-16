@@ -129,10 +129,22 @@ theorem future_error_ignored :
 private def namedError (name : String) : Formula Check := check name fun c ↦
   .error (c.history.head?.map Event.id |>.getD "empty")
 
+theorem once_error_order_and_duplicates :
+    evaluationErrors errorContext (.once (some 10) (namedError "at"))
+      [event "now" 100, event "same" 92, event "same" 90, event "expired" 89] =
+        ["at: now", "at: same", "at: same"] := by decide
+
 theorem since_error_order_and_duplicates :
     evaluationErrors errorContext (.since none (namedError "left") (namedError "right"))
       trace = ["right: now", "right: approval", "left: now", "right: old", "left: now",
         "left: approval"] := by decide
+
+theorem since_nonmonotone_window_preserves_intervening_errors :
+    evaluationErrors errorContext
+      (.since (some 10) (.conj (namedError "a") (namedError "b")) (namedError "witness"))
+      [event "now" 100, event "future" 110, event "boundary" 90, event "expired" 89] =
+        ["witness: now", "witness: boundary", "a: now", "b: now", "a: future",
+         "b: future"] := by decide
 
 theorem nested_since_error_window_origin :
     evaluationErrors errorContext

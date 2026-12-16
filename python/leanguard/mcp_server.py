@@ -26,14 +26,13 @@ def build_server(host, approval=None):
     ) -> dict[str, Any]:
         """Run an underlying tool if the policy allows it. Lean decides before the tool runs.
 
-        `proposal_id` points to an approval the user already gave. Passing one
-        does not grant approval.
+        Without a callback, `proposal_id` references an existing proposal. A configured
+        approval callback always reviews a fresh proposal for a mutation.
         """
-        if approval is not None and proposal_id is None and host.adapter.mutating(action):
-            proposal = host.prepare(action, arguments)
-            host.confirm(proposal.id, approval(proposal))
-            proposal_id = proposal.id
-        result = host.execute(action, arguments, proposal_id=proposal_id)
+        if approval is not None and host.adapter.mutating(action):
+            result = host._execute_with_approval(action, arguments, approval)
+        else:
+            result = host.execute(action, arguments, proposal_id=proposal_id)
         if not result["allow"]:
             return {
                 "allow": False,

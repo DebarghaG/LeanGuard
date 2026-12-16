@@ -55,6 +55,24 @@ class IdentityAdapter(Adapter, Protocol):
 
 
 @dataclass(frozen=True)
+class _FirstIdentity:
+    """A resolver that needs only the first matching committed observation."""
+
+    lookup_actions: tuple[str, ...] = ()
+
+    def matches(self, event: TraceEvent) -> bool:
+        return event["kind"] == "identity" or (
+            event["kind"] == "success" and event["action"] in self.lookup_actions
+        )
+
+    def __call__(self, events: list[TraceEvent]) -> str:
+        return next((e["resource"] for e in events if self.matches(e)), "")
+
+
+_DEFAULT_IDENTITY = _FirstIdentity()
+
+
+@dataclass(frozen=True)
 class Proposal:
     id: str
     action: str
@@ -91,6 +109,10 @@ class GuardHost:
         if not principal or not session:
             raise ValueError("principal and session must be supplied by the host")
         self.domain, self.adapter = domain, adapter
+        resolver = getattr(adapter, "resolve_identity", None)
+        self._indexed_resolver = (
+            resolver if isinstance(resolver, _FirstIdentity) else _DEFAULT_IDENTITY
+        )
         self.principal, self.session = principal, session
         self.binary, self.clock = binary, clock or (lambda: int(time.time()))
         self._lock = threading.RLock()
@@ -126,12 +148,21 @@ class GuardHost:
             raise
 
     def _replay(self):
+        identities = {}
         for command, response in self.db.execute(
             "SELECT command, response FROM journal ORDER BY seq"
         ):
-            actual = self.engine.request(json.loads(command))
+            command = json.loads(command)
+            actual = self.engine.request(command)
             if canonical(actual) != response:
                 raise EngineError("journal replay diverged; dispatch disabled")
+            self._index_identity(identities, command)
+        self._identities = identities
+
+    def _index_identity(self, identities, command):
+        if command["op"] == "observe" and self._indexed_resolver.matches(command["event"]):
+            event = command["event"]
+            identities.setdefault((event["principal"], event["session"]), event["resource"])
 
     def _recover(self):
         self.engine.close()
@@ -157,13 +188,15 @@ class GuardHost:
                 (canonical(command), canonical(response)),
             )
             self.db.execute("COMMIT")
-            return response
+            self._index_identity(self._identities, command)
         except BaseException:
             # Close the engine first so its speculative state can't be used even if rollback fails.
             self.engine.close()
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             self._recover()
             raise
+        return response
 
     def events(self) -> list[TraceEvent]:
         with self._lock:
@@ -216,21 +249,21 @@ class GuardHost:
 
     def customer(self) -> str:
         """The trusted subject identity. Named `customer` for backward compatibility."""
+        resolver = getattr(self.adapter, "resolve_identity", None)
+        if resolver is None:
+            resolver = _DEFAULT_IDENTITY
+        if resolver is self._indexed_resolver:
+            with self._lock:
+                return self._identities.get((self.principal, self.session), "")
         events = [
             event
             for event in self.events()
             if event["principal"] == self.principal and event["session"] == self.session
         ]
-        resolver = getattr(self.adapter, "resolve_identity", None)
-        if resolver is not None:
-            identity = resolver(events)
-            if not isinstance(identity, str):
-                raise TypeError("identity resolver must return a string")
-            return identity
-        for event in events:
-            if event["kind"] == "identity":
-                return event["resource"]
-        return ""
+        identity = resolver(events)
+        if not isinstance(identity, str):
+            raise TypeError("identity resolver must return a string")
+        return identity
 
     def _event(
         self,
@@ -348,6 +381,21 @@ class GuardHost:
         request_id: str | None = None,
     ) -> CallResult:
         return self._execute(action, arguments, proposal_id=proposal_id, request_id=request_id)
+
+    def _execute_with_approval(self, action, arguments, approval, *, request_id=None) -> CallResult:
+        """A trusted UI refusal is final even when the policy permits unconfirmed calls."""
+        proposal = self.prepare(action, arguments)
+        accepted = approval(proposal)
+        self.confirm(proposal.id, accepted)
+        if not accepted:
+            return {
+                "allow": False,
+                "reasons": ["confirmation_declined"],
+                "errors": [],
+                "evidence": [],
+                "request_id": request_id or uuid.uuid4().hex,
+            }
+        return self.execute(action, arguments, proposal_id=proposal.id, request_id=request_id)
 
     def _execute(
         self,

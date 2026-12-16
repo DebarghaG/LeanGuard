@@ -459,7 +459,7 @@ class A2AClient:
         )
         return configured, event, decision, envelope["payload"]
 
-    def _receive(self, event, frame):
+    def _receive(self, event, frame, *, streaming=False):
         frame = json.loads(canonical(frame))
         if not isinstance(frame, dict):
             raise TypeError("invalid A2A response")
@@ -467,6 +467,8 @@ class A2AClient:
         if len(keys) != 1 or not isinstance(frame[next(iter(keys))], dict):
             raise ValueError("A2A response requires exactly one payload")
         key = next(iter(keys))
+        if not streaming and key in {"statusUpdate", "artifactUpdate"}:
+            raise ValueError("unexpected streaming payload in unary A2A response")
         if key == "message":
             message = frame[key]
             if (
@@ -590,7 +592,7 @@ class A2AClient:
                     message_only = "message" in frame
                 elif message_only or not ({"statusUpdate", "artifactUpdate"} & frame.keys()):
                     raise ValueError("unexpected A2A stream payload")
-                frame = self._receive(event, frame)
+                frame = self._receive(event, frame, streaming=True)
                 if not settled:
                     self.agent._host._finish_interaction(event, frame)
                     settled = True

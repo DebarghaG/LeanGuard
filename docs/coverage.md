@@ -23,7 +23,9 @@ pin.
 
 The Python adapter reads facts from the current benchmark database. It never
 looks at task solutions, evaluation criteria, or an `allowed` flag supplied by the
-agent.
+agent. Each τ² adapter reuses the tool schemas and argument validators for its
+fixed tool set. Create a new adapter when replacing tool definitions. The adapter
+recomputes the backend revision and policy facts on each snapshot.
 
 Money is converted to whole cents and data quantities to thousandths of a GB, and
 any conversion that isn't exact raises an error rather than rounding. Airline
@@ -35,7 +37,14 @@ is no airport-specific minimum connection time. Recorded actual times take
 precedence over estimates, and estimates over the schedule. If the timing
 evidence is missing, the call is denied.
 
-For telecom, a bill counts as observed only if an earlier successful lookup
+For telecom, the adapter checks primary and line phone numbers and compares
+names case-insensitively with the exact date of birth. Ambiguous phone or ID
+matches stop at the adapter. The name tool returns a list, so the adapter sets
+`lookup_customer_id` only for a single match. The native `telecom.unique_name`
+rule requires this nonempty ID before dispatch. An empty or ambiguous name
+result cannot establish identity.
+
+A telecom bill counts as observed only if an earlier successful lookup
 returned that customer's bill ID, status and numeric amount. An empty or
 truncated list doesn't count as observing a bill it leaves out. This shows the
 bill was seen at some point, which isn't the same as showing it is current.

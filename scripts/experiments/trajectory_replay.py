@@ -208,8 +208,8 @@ class Observations:
             if candidate is not None:
                 facts["lookup_customer_id"] = candidate
                 resource = candidate or resource
-            elif not self.customer:
-                # Stable-identity check is vacuous before the first lookup.
+            elif not self.customer and action != "get_customer_by_name":
+                # Name lookup also requires evidence of a unique match before dispatch.
                 facts["lookup_customer_id"] = ""
         if self.domain == "retail" and "order_id" in args:
             if resource in o["orders"]:
@@ -279,12 +279,24 @@ class Observations:
     def ingest(self, action, args, value):
         """Only typed outputs of recognized tools enter the cache; code stdout never does."""
         o = self.objects
+        if action == "get_customer_by_name":
+            self.lookup_results.pop(digest([action, args]), None)
+            if not isinstance(value, list) or len(value) != 1 or not isinstance(value[0], dict):
+                return
+            value = value[0]
+            if (
+                not isinstance(value.get("full_name"), str)
+                or value["full_name"].lower() != args["full_name"].lower()
+                or value.get("date_of_birth") != args["dob"]
+            ):
+                return
         if action in LOOKUPS:
             customer = value.get("customer_id") if isinstance(value, dict) else value
-            if isinstance(customer, str) and re.fullmatch(r"[\w-]+", customer):
-                self.lookup_results[digest([action, args])] = customer
-                if not self.customer:
-                    self.customer = customer
+            if not isinstance(customer, str) or not re.fullmatch(r"[\w-]+", customer):
+                return
+            self.lookup_results[digest([action, args])] = customer
+            if not self.customer:
+                self.customer = customer
         if action == "get_flight_status" and isinstance(value, str):
             if value in {"available", "cancelled", "delayed", "flying", "landed"}:
                 flight = o["flights"].setdefault(args["flight_number"], {"dates": {}})

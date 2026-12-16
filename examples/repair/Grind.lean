@@ -27,7 +27,7 @@ def spendPolicy (cap : Nat) : PolicyPack := { name := "symbolic-spend", rules :=
 @[guard_rule =]
 theorem spendPolicy_correct (cap amount : Nat) :
     (decidePolicy (spendPolicy cap) (spendContext amount)).allow = true ↔ amount ≤ cap := by
-  simp [spendPolicy, spendContext, decidePolicy, authorize, permitted, requirementsMet, forbidden,
+  simp [spendPolicy, spendContext, decidePolicy_eq, authorize, permitted, requirementsMet, forbidden,
     validationErrors, evaluationErrors, atomValue, evaluate, permit, require, check,
     Rule.applies, Except.toOption]
 

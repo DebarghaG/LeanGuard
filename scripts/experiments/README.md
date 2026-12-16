@@ -62,14 +62,14 @@ local. `--help` lists the sampling and resource controls.
 The policies are fixed for the whole run. Assistant tool calls go through
 `GuardHost`, while customer tools keep their own separate role.
 
-Some mutations need the customer's consent. A real deployment would ask through
-a trusted confirmation screen; here a separate Qwen call plays that part. It
-sees the canonical proposal, the visible dialogue and completed tool outcomes,
-but never the hidden customer scenario. It won't approve while a question is
-still pending, after the customer has withdrawn, or before a prerequisite is
-met. Malformed or missing answers count as a refusal. Only a timeout or an
-exhausted output gets one retry; a valid refusal is final, and both attempts
-are recorded.
+The guarded runner asks for consent before each assistant mutation. A separate
+Qwen call simulates the confirmation screen. It sees the canonical proposal,
+the visible dialogue and completed tool outcomes, but never the hidden customer
+scenario. The prompt asks it to refuse while a question is pending, after the
+customer has withdrawn, or before a prerequisite is met. Malformed or missing
+answers count as a refusal. Only a timeout or exhausted output gets one retry.
+The runner records each attempt. A refusal stops the call before native
+admission, even when the policy permits the action without confirmation.
 
 The adapters extract a few facts from the conversation, conservatively. Airline
 identity requires an unambiguous literal user ID in a customer message.
@@ -179,6 +179,11 @@ tool ID when IDs exist. A complete batch without IDs is paired in recorded
 order, but conflicting IDs and incomplete, ambiguous batches are left unpaired
 rather than guessed. A decision sees only responses that completed before it,
 never its own outcome.
+
+For telecom name lookups, the first call lacks pre-call evidence of a unique
+match. Replay reports insufficient evidence and can use a later observed result
+for a repeat lookup only when it contains one customer with a matching name,
+date of birth and valid ID.
 
 Facts come from two places: the outputs of recognized earlier tool calls, and
 literal identity or reason text from the customer. There is no hidden task

@@ -36,7 +36,7 @@ theorem forbid_only_cannot_be_repaired (name : String) (scope : List String)
     (condition : Formula Check) (c : Context) :
     ¬ (historyTrace c.history ⊨ (forbidExample name scope condition).toLeanLTL c) := by
   rw [← decision_leanLTL_correct]
-  simp [forbidExample, decidePolicy, authorize, permitted, forbid]
+  simp [forbidExample, decidePolicy_eq, authorize, permitted, forbid]
 
 theorem large_sale_forbid_has_no_repair (c : Context) :
     ¬ (historyTrace c.history ⊨

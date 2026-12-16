@@ -189,6 +189,11 @@ proto names, and an alias such as `task_id` would otherwise reach the wire as a
 real task reference while the scope checks saw an unscoped send. Free-form
 `metadata` and `data` values are not restricted.
 
+The Python client accepts `statusUpdate` and `artifactUpdate` only on a stream
+after its initial task. A unary send that receives either update has an unknown
+outcome, even for a known task. Its reservation stays open and the task state
+stays unchanged.
+
 `A2ATransport.stream` returns an `A2AStream` iterator that the caller owns and that
 has an asynchronous `aclose` method; an async generator meets that contract. The
 client waits for transport cleanup before releasing the coordinator's close fence,
@@ -225,10 +230,12 @@ revocation still apply to every later admission.
 On restart, the coordinator replays grants, budgets, decisions and task
 observations from the journal without dispatching anything. Exact replay is tied
 to the compiled executable, so a changed binary needs an explicit journal
-migration. The generic trace `audit` and `replay` API reports delegated calls as
-insufficient evidence, because authority cannot be reconstructed from an arbitrary
-partial list of events; use native journal replay to recover the full multi-agent
-state.
+migration. Generic trace `audit` and `replay` report insufficient evidence for
+requests with an actor, workflow, peer or delegation. They also do so for
+unscoped requests after an `agent_enable` event for the same principal, across
+sessions. This follows the Python host's one-principal-per-journal convention.
+Preserve that event when importing traces and mark incomplete histories
+explicitly. Use native journal replay to recover the full authority state.
 
 Run the deterministic example with:
 

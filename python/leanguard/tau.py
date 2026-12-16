@@ -13,9 +13,10 @@ import threading
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from functools import cached_property
 
 from .engine import digest
-from .host import ReadOnlyToolError, Snapshot
+from .host import ReadOnlyToolError, Snapshot, _FirstIdentity
 
 REVISION = "672227c6b6676edc20d57ea53b7000262aae77b9"
 EST = timezone(timedelta(hours=-5))
@@ -119,21 +120,15 @@ def normalize(value, key=""):
 
 
 class TauAdapter:
-    @staticmethod
-    def resolve_identity(events):
-        lookups = {
+    resolve_identity = _FirstIdentity(
+        (
             "find_user_id_by_email",
             "find_user_id_by_name_zip",
             "get_customer_by_phone",
             "get_customer_by_id",
             "get_customer_by_name",
-        }
-        for event in events:
-            if event["kind"] == "identity" or (
-                event["kind"] == "success" and event["action"] in lookups
-            ):
-                return event["resource"]
-        return ""
+        )
+    )
 
     def __init__(self, domain: str, environment=None):
         if domain not in {"retail", "airline", "telecom"}:
@@ -145,6 +140,7 @@ class TauAdapter:
         self.environment = environment
         self.lock = threading.RLock()
         self.user_evidence: dict = {}
+        self._validators = {}
 
     @property
     def clock(self):
@@ -154,8 +150,13 @@ class TauAdapter:
             return epoch("2025-02-25T12:08:00")
         return epoch("2024-05-15T15:00:00")
 
-    def tool_schemas(self):
+    @cached_property
+    def _schemas(self):
+        # Tool definitions are fixed for the pinned environment. Backend state is live.
         return {tool.name: tool.openai_schema["function"] for tool in self.environment.get_tools()}
+
+    def tool_schemas(self):
+        return deepcopy(self._schemas)
 
     def mutating(self, action):
         return self.environment._is_mutating_tool(action)
@@ -165,12 +166,20 @@ class TauAdapter:
             raise ValueError("intent evidence cannot replace authoritative domain facts")
         if any(not isinstance(value, str) for value in self.user_evidence.values()):
             raise TypeError("intent evidence must contain strings")
-        schemas = self.tool_schemas()
-        if action not in schemas:
+        if action not in self._schemas:
             return Snapshot("unknown", "unknown", {}, deepcopy(arguments))
-        from jsonschema import validate
+        from jsonschema import exceptions, validators
 
-        validate(arguments, schemas[action]["parameters"])
+        if action not in self._validators:
+            schema = deepcopy(self._schemas[action]["parameters"])
+            cls = validators.validator_for(schema)
+            cls.check_schema(schema)
+            self._validators[action] = cls(schema)
+        error = exceptions.best_match(self._validators[action].iter_errors(arguments))
+        if error is not None:
+            # ValidationError exposes the validator's schema to the caller.
+            self._validators.pop(action, None)
+            raise error
         db = jsonable(self.environment.tools.db)
         user_db = jsonable(self.environment.user_tools.db) if self.environment.user_tools else None
         revision = digest({"db": db, "user": user_db, "evidence": self.user_evidence})
@@ -246,17 +255,27 @@ class TauAdapter:
                 u for u in db["customers"] if u["customer_id"] == arguments["customer_id"]
             ]
         elif action == "get_customer_by_phone":
-            candidates = [
-                u for u in db["customers"] if u["phone_number"] == arguments["phone_number"]
-            ]
-        elif action == "get_customer_by_name":
+            phone = arguments["phone_number"]
+            lines = {line["line_id"] for line in db["lines"] if line["phone_number"] == phone}
             candidates = [
                 u
                 for u in db["customers"]
-                if u["full_name"] == arguments["full_name"]
-                and u["date_of_birth"] == arguments["dob"]
+                if u["phone_number"] == phone or not lines.isdisjoint(u["line_ids"])
             ]
+        elif action == "get_customer_by_name":
+            name = arguments["full_name"].lower()
+            candidates = [
+                u
+                for u in db["customers"]
+                if u["full_name"].lower() == name and u["date_of_birth"] == arguments["dob"]
+            ]
+        # The single-record tools raise on a miss but would silently pick one of
+        # multiple customers. Name lookup returns a list and has a native uniqueness rule.
+        if len(candidates) > 1 and action != "get_customer_by_name":
+            raise ValueError("ambiguous telecom customer lookup")
         resolved = candidates[0]["customer_id"] if len(candidates) == 1 else ""
+        if len(candidates) == 1 and not resolved:
+            raise ValueError("missing telecom customer ID")
         user = customers.get(customer, {})
         facts = {
             "customer_id": customer,
@@ -287,12 +306,15 @@ class TauAdapter:
 
     def execute(self, action: str, arguments: dict):
         read_only = not self.mutating(action)
-        before = (self.environment.get_db_hash(), self.environment.get_user_db_hash())
+        if read_only:
+            before = (self.environment.get_db_hash(), self.environment.get_user_db_hash())
         try:
             result = self.environment.make_tool_call(action, requestor="assistant", **arguments)
         except Exception as exc:
-            after = (self.environment.get_db_hash(), self.environment.get_user_db_hash())
-            if read_only and before == after:
+            if read_only and before == (
+                self.environment.get_db_hash(),
+                self.environment.get_user_db_hash(),
+            ):
                 raise ReadOnlyToolError(str(exc)) from exc
             raise
         self.environment.sync_tools()
@@ -323,12 +345,11 @@ class GuardedEnvironment:
         return getattr(self.environment, name)
 
     def _assistant_call(self, action, arguments, request_id=None):
-        proposal_id = None
-        if self.host.adapter.mutating(action) and self.confirmation is not None:
-            proposal = self.host.prepare(action, arguments)
-            self.host.confirm(proposal.id, self.confirmation(proposal))
-            proposal_id = proposal.id
-        return self.host.execute(action, arguments, proposal_id=proposal_id, request_id=request_id)
+        if self.confirmation is not None and self.host.adapter.mutating(action):
+            return self.host._execute_with_approval(
+                action, arguments, self.confirmation, request_id=request_id
+            )
+        return self.host.execute(action, arguments, request_id=request_id)
 
     def make_tool_call(self, tool_name, requestor="assistant", **kwargs):
         if requestor == "user":
