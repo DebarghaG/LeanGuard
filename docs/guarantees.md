@@ -21,6 +21,9 @@ These theorems are about the functions the runtime actually executes.
 | `project_membership`, `project_idempotent` | Explicit scope projection selects exactly matching keys and is stable |
 | `authorized_requirement`, `authorized_no_forbid` | Allow cannot bypass a mandatory rule or an applicable true forbid |
 | `decision_sound`, `decision_no_errors` | The actual decision's allow bit implies native authorization and an empty error list |
+| `decidePolicy_eq` | Reusing rule results preserves the complete decision, including ordered reasons, errors and evidence |
+| `evaluationErrors_once`, `evaluationErrors_since` | Sharing history suffixes and intervening errors preserves the complete diagnostic list, including duplicates |
+| `noUnresolvedDispatch_eq` | Looking up settled request IDs gives the same reservation check as scanning the history for each dispatch |
 | `evaluationErrors_eq_nil_iff` | Error collection equals the independent specification over applicable windows, scopes and Boolean branches |
 | `confirmation_has_witness`, `confirmation_not_consumed` | The actual confirmation formula requires a prior matching witness and no matching prior dispatch |
 | `confirmedWithin_preserves`, `confirmedWithin_recent_witness` | Adding expiry preserves the one-use guard and requires an in-window confirmation witness |
@@ -81,9 +84,14 @@ days later, or that the user ever answers.
 
 Approval exists to constrain what the agent does. If a customer approves buying a purple shirt for a stated price, that approval must not
 let the agent buy a black shirt, or charge more. The host binds each approval to
-the exact arguments and the backend revision, and the Lean guard requires a
-matching approval that hasn't been used or revoked. Text from the agent, such as
+the exact arguments and the backend revision. Policies using `confirmed` require
+a matching approval that hasn't been used or revoked. Text from the agent, such as
 "the customer approved", is not an approval.
+
+When the MCP or τ² wrapper asks its trusted callback about a mutation, a refusal
+records a revocation and stops the call in Python before native admission. This
+also applies to actions whose policy has no confirmation rule. The journal
+therefore contains the revocation without a request or dispatch for that attempt.
 
 The weak point is whoever produces the approval. In the benchmark experiments a
 second model plays the customer's approval screen, and that model is an
@@ -131,6 +139,14 @@ that every decision comes out the same, without running any tools. If replay
 fails, the engine channel stays closed until a full replay succeeds. On shutdown
 the host waits for the running tool to finish and its outcome to be recorded
 before releasing the journal lock.
+
+The default host indexes the first trusted identity observation for each
+principal and session in memory. The τ² adapter also accepts a successful
+customer lookup and uses whichever qualifying event came first. The index
+uses the resource selected before dispatch, never an ID from a tool response.
+The host updates it on commit and rebuilds it during verified replay. Custom
+identity resolvers still receive all events for the current principal and
+session in chronological order.
 
 If the process dies or outcome recording fails after a dispatch is recorded, the
 journal can contain an unresolved dispatch even though the tool changed state.

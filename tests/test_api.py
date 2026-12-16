@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from leanguard import Engine, GuardHost, audit, replay
+from leanguard import Engine, GuardHost, Snapshot, audit, replay
 from leanguard.demo import MemoryTools
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +43,19 @@ def test_audit_is_read_only_and_reports_missing_evidence():
         assert audit(engine, request)["missing_evidence"] == ["missing_facts"]
         assert engine.version == version
         assert engine.request({"op": "status", "version": version})["events"] == 0
+
+
+def test_audit_requires_authority_for_partial_agent_scope_or_prior_enablement():
+    request = event(action="read", input={})
+    with Engine("example") as engine:
+        for field in ("actor", "workflow", "peer", "delegation"):
+            result = audit(engine, request | {field: "scoped"})
+            assert result["assessment"] == "insufficient_evidence"
+            assert not result["decision"]["allow"]
+        enabled = event("enabled", "agent_enable", session="other")
+        assert audit(engine, request, [enabled])["assessment"] == "insufficient_evidence"
+        foreign = enabled | {"principal": "bob"}
+        assert audit(engine, request, [foreign])["assessment"] == "allowed"
 
 
 def test_replay_preserves_recorded_effects_after_denial():
@@ -119,14 +132,19 @@ def test_runtime_and_exported_replay_agree(tmp_path):
 
 
 def test_generic_host_does_not_interpret_benchmark_tool_names(tmp_path):
+    class Tools(MemoryTools):
+        def snapshot(self, action, arguments, customer):
+            candidate = arguments["customer_id"]
+            facts = {"customer_id": customer, "lookup_customer_id": candidate}
+            return Snapshot(candidate, "v1", facts, arguments)
+
     with GuardHost(
-        "example", tmp_path / "journal.sqlite", MemoryTools(), principal="alice", session="one"
+        "telecom", tmp_path / "journal.sqlite", Tools(), principal="alice", session="one"
     ) as host:
-        host.events = lambda: [
-            event(kind="success", action="get_customer_by_id", resource="untrusted_customer")
-        ]
+        result = host.execute("get_customer_by_id", {"customer_id": "untrusted_customer"})
+        assert result["outcome"] == "success"
         assert host.customer() == ""
-        host.events = lambda: [event(kind="identity", resource="trusted_customer")]
+        host.observe_trusted("identity", "trusted_customer")
         assert host.customer() == "trusted_customer"
 
 

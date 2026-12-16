@@ -10,6 +10,9 @@ import LeanGuard.Query
 #print axioms LeanGuard.quota_reservation_bound
 #print axioms LeanGuard.confirmation_not_consumed
 #print axioms LeanGuard.confirmation_has_witness
+#print axioms LeanGuard.noUnresolvedDispatch_eq
+#print axioms LeanGuard.decidePolicy_eq
+#print axioms LeanGuard.evaluationErrors_once
 #print axioms LeanGuard.decision_sound
 #print axioms LeanGuard.native_trace_safe
 #print axioms LeanGuard.Domains.Airline.cancellation_correct

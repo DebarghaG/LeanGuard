@@ -72,11 +72,9 @@ def taskOpen : Formula Check := .disj
   (check "new_task" fun c ↦ do return (← str c.arguments "task_id").isEmpty)
   (.neg (.once none taskTerminalEvent))
 
-def noUnresolvedSend : Formula Check := check "no_unresolved_peer_send" fun c ↦ .ok (
-  !(c.history.any fun e ↦ sameResource c.request e && e.peer == c.request.peer &&
-    e.action == "a2a.send" && e.kind == "dispatch" &&
-    !(c.history.any fun outcome ↦ outcome.id == e.id &&
-      ["success", "failure", "reconciled"].contains outcome.kind)))
+def noUnresolvedSend : Formula Check := check "no_unresolved_peer_send" fun c ↦
+  .ok (noUnresolvedDispatch c.history fun e ↦
+    sameResource c.request e && e.peer == c.request.peer && e.action == "a2a.send")
 
 def noMessageReplay : Formula Check := check "unique_peer_message" fun c ↦ do
   let message ← str (← field (← field c.arguments "payload") "message") "messageId"

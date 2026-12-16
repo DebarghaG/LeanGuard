@@ -106,12 +106,14 @@ Calls that need user approval go through a proposal:
 proposal = host.prepare(action, arguments)
 accepted = trusted_user_ui(proposal.details)  # show the exact details, return True or False
 host.confirm(proposal.id, accepted)
-result = host.execute(action, arguments, proposal_id=proposal.id)
+if accepted:
+    result = host.execute(action, arguments, proposal_id=proposal.id)
 ```
 
-The approval is bound to those exact arguments and to the backend revision at the
-time, and it can be used once. `trusted_user_ui` has to be something the agent
-can't impersonate.
+The host binds approval to those exact arguments and the backend revision.
+The built-in `confirmed` rule allows a single use. Stop on refusal even for
+actions whose policy permits unconfirmed calls. `trusted_user_ui` has to be
+something the agent can't impersonate.
 
 `host` is a `GuardHost` built from your adapter, a journal path, the principal
 (the user or account the agent acts for) and a conversation ID. Use it as a
@@ -153,7 +155,9 @@ The command-line server has no approval screen, so writes that need approval are
 denied. To allow them, run the Python confirmation flow above and pass its
 proposal ID to `guarded_call`, or build the server yourself with
 `build_server(host, approval=trusted_callback)`, where the callback shows the
-`Proposal` to a real user and returns their answer.
+`Proposal` to a real user and returns their answer. With a callback, every
+mutation gets a fresh proposal even if the client supplied a proposal ID.
+Declining stops the call before admission.
 
 With the optional benchmark dependency you can also use `--domain retail`,
 `airline` or `telecom`. Those adapters use in-memory databases with fixed clocks,

@@ -45,3 +45,7 @@ markers = ["live: calls the local Qwen server; opt in with -m live"]
 [tool.ruff]
 line-length = 100
 extend-exclude = ["python/leanguard/a2a_grpc/*_pb2*.py*"]
+
+[tool.ruff.lint.isort]
+# Keep the installed Python package distinct from LeanGuard/ on case-insensitive disks.
+known-third-party = ["leanguard"]

@@ -116,6 +116,43 @@ def test_serial_batch_only_exposes_completed_earlier_call(retail):
     assert calls[1]["rules"]["host.no_overlap"]
 
 
+def test_replay_name_lookup_requires_prior_matching_observation():
+    adapter = TauAdapter("telecom")
+    action = "get_customer_by_name"
+    schemas = {action: Draft202012Validator(adapter.tool_schemas()[action]["parameters"])}
+    args = {"full_name": "test user", "dob": "2000-01-01"}
+    customer = {
+        "customer_id": "c",
+        "full_name": "Test User",
+        "date_of_birth": args["dob"],
+        "line_ids": [],
+    }
+    request = {"role": "assistant", "tool_calls": [tool(action, args)]}
+    raw = [request, {"role": "tool", "content": json.dumps([customer])}, request]
+    journal = io.StringIO()
+    with Engine("telecom") as engine:
+        calls, _ = replay(record(raw) | {"domain": "telecom"}, engine, schemas, set(), journal)
+    assert calls[0]["category"] == "insufficient_evidence"
+    assert calls[1]["allow"]
+    first, second = [json.loads(line)["command"] for line in journal.getvalue().splitlines()]
+    assert "lookup_customer_id" not in first["facts"]
+    assert second["facts"]["lookup_customer_id"] == second["facts"]["customer_id"] == "c"
+    assert second["facts"]["user"] == customer
+    assert second["history"][0]["output"] == [customer]
+    for output in (
+        [],
+        "c",
+        customer,
+        [customer, customer],
+        [customer | {"customer_id": ""}],
+        [customer | {"full_name": "other"}],
+        [customer | {"date_of_birth": "2000-01-02"}],
+    ):
+        state = Observations("telecom")
+        state.ingest(action, args, output)
+        assert not state.customer and not state.lookup_results and not state.objects["users"]
+
+
 @pytest.mark.parametrize("returned_bill", [False, True])
 def test_replay_bill_observation_uses_recorded_output(returned_bill):
     adapter = TauAdapter("telecom")

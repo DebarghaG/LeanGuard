@@ -38,7 +38,8 @@ class Engine:
     def __init__(self, domain: str, binary: Path | None = None, timeout: float = 10):
         self.binary = (binary or default_binary()).resolve()
         try:
-            self.fingerprint = hashlib.sha256(self.binary.read_bytes()).hexdigest()
+            with self.binary.open("rb") as source:
+                self.fingerprint = hashlib.file_digest(source, "sha256").hexdigest()
         except OSError as exc:
             raise EngineError(
                 "Native executable unavailable; install a platform wheel, build with Lake, "
@@ -67,7 +68,7 @@ class Engine:
         with self._lock:
             if self.process.poll() is not None:
                 raise EngineError("Lean engine is unavailable")
-            encoded = (canonical({"protocol": 1, **command}) + "\n").encode()
+            encoded = memoryview((canonical({"protocol": 1, **command}) + "\n").encode())
             if len(encoded) > 8 * 1024 * 1024:
                 raise EngineError("request exceeds 8 MiB")
             try:
@@ -88,18 +89,21 @@ class Engine:
                         offset += count
                     selector.unregister(self.process.stdin)
                     selector.register(self.process.stdout, selectors.EVENT_READ)
-                    while b"\n" not in self._buffer:
+                    newline = self._buffer.find(b"\n")
+                    while newline < 0:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0 or not selector.select(remaining):
                             raise EngineError("Lean engine timed out")
                         chunk = os.read(self.process.stdout.fileno(), 65536)
                         if not chunk:
                             raise EngineError("Lean engine closed its output")
+                        start = len(self._buffer)
                         self._buffer.extend(chunk)
                         if len(self._buffer) > 16 * 1024 * 1024:
                             raise EngineError("Lean response exceeds 16 MiB")
-                line, _, rest = self._buffer.partition(b"\n")
-                self._buffer = bytearray(rest)
+                        newline = self._buffer.find(b"\n", start)
+                line = self._buffer[:newline]
+                del self._buffer[: newline + 1]
                 response = json.loads(line)
                 if not isinstance(response, dict):
                     raise EngineError("invalid Lean response envelope")

@@ -108,6 +108,10 @@ def pack : PolicyPack := { name := "telecom", rules := [
   schemaRule actions,
   require "telecom.stable_identity" lookups stableLookup
     (source "telecom" "customer identity correlation"),
+  -- The name tool returns a successful list even for zero or multiple matches.
+  require "telecom.unique_name" ["get_customer_by_name"]
+    (check "single_name_match" fun c ↦ do return !(← str c.facts "lookup_customer_id").isEmpty)
+    (source "telecom" "resolve exactly one customer by name and date of birth"),
   require "telecom.detail_owner" ["get_details_by_id"] detailOwned
     (source "telecom" "customer records only; plan information is public"),
   require "telecom.identity" (reads ++ writes) (knownIdentity lookups)

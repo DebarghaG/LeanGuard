@@ -114,11 +114,23 @@ def quota (calls amount window : Nat) : Formula Check := check "dispatch_quota" 
   .ok (countEvents c.history matching < calls &&
     sumEvents c.history matching + c.request.amount ≤ amount)
 
+/-- An unknown outcome keeps its reservation. The settlement test is independent of
+event order, including on imported histories. -/
+def noUnresolvedDispatch (h : History) (inScope : Event → Bool) : Bool :=
+  let settled := Std.HashSet.ofList ((h.filter fun e ↦
+    ["success", "failure", "reconciled"].contains e.kind).map Event.id)
+  !(h.any fun e ↦ inScope e && e.kind == "dispatch" && !settled.contains e.id)
+
+theorem noUnresolvedDispatch_eq (h : History) (inScope : Event → Bool) :
+    noUnresolvedDispatch h inScope = !(h.any fun e ↦ inScope e && e.kind == "dispatch" &&
+      !(h.any fun outcome ↦ outcome.id == e.id &&
+        ["success", "failure", "reconciled"].contains outcome.kind)) := by
+  simp only [noUnresolvedDispatch, Std.HashSet.contains_ofList, List.contains_eq_any_beq,
+    List.any_map, List.any_filter, Function.comp_def, BEq.comm, Bool.and_comm]
+
 def singleFlight : Formula Check := check "single_inflight_call" fun c ↦
-  .ok (!(c.history.any fun e ↦
-    (sameConversation c.request e || sameResource c.request e) && e.kind == "dispatch" &&
-    !(c.history.any fun outcome ↦ outcome.id == e.id &&
-      (["success", "failure", "reconciled"].contains outcome.kind))))
+  .ok (noUnresolvedDispatch c.history fun e ↦
+    sameConversation c.request e || sameResource c.request e)
 
 structure Decision where
   allow : Bool
@@ -136,15 +148,19 @@ def evaluationErrors (ctx : Context) : Formula Check → History → List String
   | .conj p q, h | .disj p q, h => evaluationErrors ctx p h ++ evaluationErrors ctx q h
   | .previous w p, h =>
     if inWindow w h h.tail then evaluationErrors ctx p h.tail else []
-  | .once w p, h => (List.range h.length).flatMap fun i ↦
-    if inWindow w h (h.drop i) then evaluationErrors ctx p (h.drop i) else []
-  | .since w p q, h =>
+  | .once w p, h =>
     let suffixes := h.tails.toArray
     (List.range h.length).flatMap fun i ↦
-      if inWindow w h suffixes[i]! then
-        evaluationErrors ctx q suffixes[i]! ++ (List.range i).flatMap fun j ↦
-          evaluationErrors ctx p suffixes[j]!
-      else []
+      if inWindow w h suffixes[i]! then evaluationErrors ctx p suffixes[i]! else []
+  | .since w p q, h =>
+    let suffixes := h.tails.toArray
+    let witnesses := (List.range h.length).filter fun i ↦ inWindow w h suffixes[i]!
+    -- Intervening positions need not be in the window. Collect their errors once
+    -- up to the last possible witness, sharing the reversed prefixes.
+    let last := witnesses.max?.getD 0
+    let prefixes := ((List.range last).scanl (fun acc j ↦
+      List.reverseAux (evaluationErrors ctx p suffixes[j]!) acc) []).toArray
+    witnesses.flatMap fun i ↦ evaluationErrors ctx q suffixes[i]! ++ prefixes[i]!.reverse
   | .within scope p, h => evaluationErrors ctx p (projectAtHead scope h)
 
 def validationErrors (pack : PolicyPack) (ctx : Context) : List String :=
@@ -154,31 +170,53 @@ def validationErrors (pack : PolicyPack) (ctx : Context) : List String :=
 def atomValue (ctx : Context) (a : Check) (h : History) : Bool :=
   ((a.run { ctx with history := h }).toOption).getD false
 
-/-- Evaluates a pack. Any evaluation error at a position the formula looks at denies the call. -/
-def decidePolicy (pack : PolicyPack) (ctx : Context) : Decision :=
-  let atom := atomValue ctx
+/-- Share the Boolean results between admission, diagnostics and the audit report.
+Error collection still visits both branches even when evaluation short-circuits. -/
+def decideWithResults (pack : PolicyPack) (ctx : Context) : Decision × List (Policy × Bool) :=
+  let results := (pack.rules.filter fun r ↦ r.applies ctx.request.action).map fun r ↦
+    (r, evaluate (atomValue ctx) r.condition ctx.history)
+  let hasPermit := results.any fun (r, value) ↦ r.effect == .permit && value
+  let required := results.all fun (r, value) ↦ !(r.effect == .require) || value
+  let prohibited := results.any fun (r, value) ↦ r.effect == .forbid && value
   let errors := validationErrors pack ctx
-  let reasons := (pack.rules.filter (fun r ↦ r.applies ctx.request.action)).filterMap fun r ↦
-    let value := evaluate atom r.condition ctx.history
+  let reasons := results.filterMap fun (r, value) ↦
     if (r.effect == .require && !value) || (r.effect == .forbid && value)
       then some r.id else none
-  {
-    allow := authorize pack.rules atom ctx.request.action ctx.history && errors.isEmpty
-    reasons := if permitted pack.rules atom ctx.request.action ctx.history then reasons
-      else "default_deny" :: reasons
-    errors := errors
-    evidence := ctx.history.map Event.id
-  }
+  ({ allow := hasPermit && required && !prohibited && errors.isEmpty
+     reasons := if hasPermit then reasons else "default_deny" :: reasons
+     errors := errors
+     evidence := ctx.history.map Event.id }, results)
+
+def decidePolicy (pack : PolicyPack) (ctx : Context) : Decision :=
+  (decideWithResults pack ctx).1
+
+/-- Sharing rule results preserves every field, including the order of reasons and evidence. -/
+theorem decidePolicy_eq (pack : PolicyPack) (ctx : Context) :
+    decidePolicy pack ctx =
+      let atom := atomValue ctx
+      let errors := validationErrors pack ctx
+      let reasons := (pack.rules.filter (fun r ↦ r.applies ctx.request.action)).filterMap fun r ↦
+        let value := evaluate atom r.condition ctx.history
+        if (r.effect == .require && !value) || (r.effect == .forbid && value)
+          then some r.id else none
+      { allow := authorize pack.rules atom ctx.request.action ctx.history && errors.isEmpty
+        reasons := if permitted pack.rules atom ctx.request.action ctx.history then reasons
+          else "default_deny" :: reasons
+        errors := errors
+        evidence := ctx.history.map Event.id } := by
+  simp only [decidePolicy, decideWithResults, authorize, permitted, requirementsMet, forbidden,
+    List.any_map, List.all_map, List.any_filter, List.all_filter, List.filterMap_map,
+    Function.comp_def, Bool.not_and, Bool.or_assoc, Bool.and_assoc]
 
 theorem decision_sound (pack : PolicyPack) (ctx : Context)
     (h : (decidePolicy pack ctx).allow = true) :
     authorize pack.rules (atomValue ctx) ctx.request.action ctx.history = true := by
-  simp only [decidePolicy, Bool.and_eq_true] at h
+  simp only [decidePolicy_eq, Bool.and_eq_true] at h
   exact h.1
 
 theorem decision_no_errors (pack : PolicyPack) (ctx : Context)
     (h : (decidePolicy pack ctx).allow = true) : validationErrors pack ctx = [] := by
-  simp only [decidePolicy, Bool.and_eq_true] at h
+  simp only [decidePolicy_eq, Bool.and_eq_true] at h
   simpa using h.2
 
 /-- The pack's meaning in LeanLTL, including the requirement that evaluation raise no errors. -/

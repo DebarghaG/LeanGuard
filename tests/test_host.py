@@ -204,10 +204,40 @@ def test_journal_write_failure_prevents_dispatch(host, adapter):
                     BEGIN SELECT RAISE(FAIL, 'injected journal failure'); END""")
     with pytest.raises(sqlite3.IntegrityError, match="injected"):
         host.execute("read", {})
+    with pytest.raises(sqlite3.IntegrityError, match="injected"):
+        host.observe_trusted("identity", "uncommitted")
+    assert host.customer() == ""
     assert adapter.calls == []
     assert host.engine.version == 0
     host.db.execute("DROP TRIGGER refuse_journal")
     assert host.execute("read", {})["outcome"] == "success"
+
+
+def test_identity_index_recovers_after_interrupted_commit(host, monkeypatch):
+    index = host._index_identity
+
+    def interrupt_once(identities, command):
+        monkeypatch.setattr(host, "_index_identity", index)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(host, "_index_identity", interrupt_once)
+    with pytest.raises(KeyboardInterrupt):
+        host.observe_trusted("identity", "first")
+    host.observe_trusted("identity", "second")
+    assert host.customer() == "first"
+
+
+def test_identity_uses_first_observation_per_session_across_restart(tmp_path, adapter, monkeypatch):
+    for session, expected in [("one", ""), ("two", ""), ("one", "first-one")]:
+        with GuardHost(
+            "example", tmp_path / "journal.sqlite", adapter, principal="alice", session=session
+        ) as host:
+            monkeypatch.setattr(host, "events", lambda: pytest.fail("scanned entire journal"))
+            assert host.customer() == expected
+            host.observe_trusted("identity", f"first-{session}")
+            host.observe_trusted("identity", "later")
+            assert host.customer() == f"first-{session}"
+            assert host.execute("read", {})["outcome"] == "success"
 
 
 def test_failed_recovery_keeps_subsequent_calls_disabled(host, adapter):
@@ -225,6 +255,10 @@ def test_rollback_failure_discards_uncommitted_engine_state(host, adapter, monke
     db = host.db
 
     class BrokenJournal:
+        @property
+        def in_transaction(self):
+            return db.in_transaction
+
         def execute(self, sql, *args):
             if sql.startswith("INSERT INTO journal") or sql == "ROLLBACK":
                 raise sqlite3.OperationalError("injected storage failure")
@@ -316,9 +350,16 @@ def test_journal_corruption_and_wrong_identity_fail_closed(tmp_path, adapter):
     assert len(adapter.calls) == 1
 
 
-def test_large_request_uses_complete_frame(host):
+def test_large_request_uses_complete_frame(host, monkeypatch):
+    import os
+
+    read, write = os.read, os.write
+    monkeypatch.setattr(os, "write", lambda fd, data: write(fd, data[:2048]))
+    monkeypatch.setattr(os, "read", lambda fd, size: read(fd, min(size, 17)))
     payload = "x" * 200000
     assert host.execute("read", {"padding": payload})["outcome"] == "success"
+    assert host.events()[0]["input"] == {"padding": payload}
+    assert host.execute("read", {})["outcome"] == "success"
 
 
 def test_successful_outcome_is_auditable(host):

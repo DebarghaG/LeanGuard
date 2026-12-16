@@ -48,6 +48,9 @@ def manifest (pack : PolicyPack) : Json :=
     ]))
   ]
 
+private def hasAgentScope (e : Event) : Bool :=
+  !(e.delegation.isEmpty && e.actor.isEmpty && e.workflow.isEmpty && e.peer.isEmpty)
+
 def validateEvent (s : Runtime) (e : Event) : Except String Unit := do
   if e.id.isEmpty || e.principal.isEmpty || e.session.isEmpty then throw "empty identity"
   if s.history.head?.any (fun previous ↦ e.time < previous.time) then
@@ -91,10 +94,12 @@ def handleWith (resolve : String → Except String PolicyPack) (s : Runtime) (in
       factsJson := facts.compress }
     let ctx : Context := ⟨e, arguments, facts, e :: events⟩
     let pack ← resolve s.domain
-    let values := (pack.rules.filter (fun r ↦ r.applies e.action)).map fun r ↦
-      (r.id, toJson (evaluate (atomValue ctx) r.condition ctx.history))
-    let decision := decidePolicy pack ctx
-    let decision := if e.delegation.isEmpty then decision else
+    let (decision, results) := decideWithResults pack ctx
+    let values := results.map fun (r, value) ↦ (r.id, toJson value)
+    -- An unscoped request also needs authority once the coordinator has been enabled.
+    let needsAuthority := hasAgentScope e || events.any fun old ↦
+      old.kind == "agent_enable" && samePrincipal e old
+    let decision := if !needsAuthority then decision else
       { decision with allow := false, errors := decision.errors ++
         ["multi-agent authority requires native journal replay"] }
     return (s, Json.mkObj [("version", toJson s.version),
@@ -181,16 +186,15 @@ def handleWith (resolve : String → Except String PolicyPack) (s : Runtime) (in
       history := e :: s.history
     }
     let pack ← resolve s.domain
-    let policy := decidePolicy pack context
     let authority := if s.agents.enabled then do
       let chain ← MultiAgent.authorize s.agents e
       A2A.taskAccess s.agents e arguments
       pure chain
-      else if e.delegation.isEmpty && e.actor.isEmpty && e.workflow.isEmpty && e.peer.isEmpty then
+      else if !hasAgentScope e then
         .ok [] else .error "multi-agent mode is not enabled"
     let decision := if s.agents.enabled then
       MultiAgent.decideAdmission pack context authority
-      else MultiAgent.restrict policy authority
+      else MultiAgent.restrict (decidePolicy pack context) authority
     let agents := if decision.allow then
       MultiAgent.charge s.agents (authority.toOption.getD []) e.amount else s.agents
     let next := { s with

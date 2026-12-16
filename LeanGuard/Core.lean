@@ -1,4 +1,5 @@
 import Std
+import Mathlib.Data.List.Infix
 
 /-!
 # Native Lean policy language
@@ -85,6 +86,14 @@ def inWindow (window : Option Nat) (h suffix : History) : Bool :=
       (window.map (fun w ↦ decide (now.time - past.time ≤ w))).getD true
   | _, _ => false
 
+theorem cachedSuffix_eq_drop (h : History) (i : Nat) :
+    h.tails.toArray[i]! = h.drop i := by
+  rw [List.getElem!_toArray]
+  by_cases hi : i < h.tails.length
+  · rw [getElem!_pos h.tails i hi, List.getElem_tails]
+  · rw [getElem!_neg h.tails i hi]
+    exact (List.drop_eq_nil_of_le (by simp only [List.length_tails] at hi; omega)).symm
+
 def evaluate (atom : α → History → Bool) : Formula α → History → Bool
   | .atom a, h => atom a h
   | .top, _ => true
@@ -93,11 +102,15 @@ def evaluate (atom : α → History → Bool) : Formula α → History → Bool
   | .conj p q, h => evaluate atom p h && evaluate atom q h
   | .disj p q, h => evaluate atom p h || evaluate atom q h
   | .previous w p, h => inWindow w h h.tail && evaluate atom p h.tail
-  | .once w p, h => (List.range h.length).any fun i ↦
-      inWindow w h (h.drop i) && evaluate atom p (h.drop i)
-  | .since w p q, h => (List.range h.length).any fun i ↦
-      inWindow w h (h.drop i) && evaluate atom q (h.drop i) &&
-        (List.range i).all (fun j ↦ evaluate atom p (h.drop j))
+  | .once w p, h =>
+    let suffixes := h.tails.toArray
+    (List.range h.length).any fun i ↦
+      inWindow w h suffixes[i]! && evaluate atom p suffixes[i]!
+  | .since w p q, h =>
+    let suffixes := h.tails.toArray
+    (List.range h.length).any fun i ↦
+      inWindow w h suffixes[i]! && evaluate atom q suffixes[i]! &&
+        (List.range i).all (fun j ↦ evaluate atom p suffixes[j]!)
   | .within scope p, h => evaluate atom p (projectAtHead scope h)
 
 /-- Propositional meaning of a formula, written independently of `evaluate`. -/
@@ -118,7 +131,8 @@ def Holds (atom : α → History → Bool) : Formula α → History → Prop
 
 theorem evaluate_correct (atom : α → History → Bool) (p : Formula α) (h : History) :
     evaluate atom p h = true ↔ Holds atom p h := by
-  induction p generalizing h <;> simp_all [evaluate, Holds, ← Bool.not_eq_true]
+  induction p generalizing h <;> simp only [evaluate, cachedSuffix_eq_drop] <;>
+    simp_all [Holds, ← Bool.not_eq_true]
 
 def Formula.atoms : Formula α → List α
   | .atom a => [a]
